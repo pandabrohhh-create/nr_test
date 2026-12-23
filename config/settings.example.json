@@ -1,0 +1,23 @@
+{
+  "llm": {
+    "base_url": "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1",
+    "model": "qwen4-35b",
+    "api_key_env": "QWEN_API_KEY",
+    "temperature": 0.1
+  },
+  "thresholds": {
+    "phy_freqoffset_warn_hz": 300.0,
+    "phy_freqoffset_critical_hz": 500.0,
+    "ping_loss_warn_pct": 1.0,
+    "ping_loss_critical_pct": 5.0,
+    "ping_p95_warn_ms": 50.0,
+    "ping_p95_critical_ms": 100.0,
+    "time_cluster_tolerance_minutes": 15,
+    "max_evidence_detail_per_category": 5,
+    "du_guard_window_ms": 250,
+    "du_pre_release_window_s": 5.0,
+    "du_ul_bler_warn_pct": 10.0,
+    "du_ul_bler_critical_pct": 20.0,
+    "du_sinr_warn_db": 5.0
+  }
+}
