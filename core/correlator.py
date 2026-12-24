@@ -135,7 +135,133 @@ def _align(items, group_modules=()):
         yield f"{ids} UE {_ue(du)}（RNTI {du.refs['rnti']}）{verdict}"
 
 
+def _cohort_summary(group, items, group_modules):
+    """大并发/折叠场景群体全量汇总（含明文 IMSI 去重计数、异常释放原因与失败阶段分布，严禁输出完整 IMSI）。"""
+    has_folded = any(e.scope == "cohort_summary" and e.category == "ue_release" for e in items)
+    if not group.is_joint and not has_folded:
+        return None
+    du_mods = [m for m in group_modules if m.source == SourceType.DU_DEBUG]
+    sig_mods = [m for m in group_modules if m.source == SourceType.SIGNALING]
+    du_rels = [r for m in du_mods for r in m.summary_metrics.get("releases", ())]
+    sig_att = sum(int(m.summary_metrics.get("total_attempts", 0) or 0) for m in sig_mods)
+    if len(du_rels) <= 5 and sig_att <= 5:
+        return None
+
+    parts, eids = [], []
+    imsi_succ_uniq = sum(int((m.summary_metrics.get("imsi_stats") or {}).get("success_unique", 0) or 0) for m in sig_mods)
+    crnti_to_imsis: dict[str, set[str]] = {}
+    spans_by_crnti: dict[str, list[tuple[str | None, float, str]]] = {}
+    has_any_spans = False
+    for m in sig_mods:
+        for cr, ims in (m.summary_metrics.get("attempt_identity_by_crnti") or {}).items():
+            crnti_to_imsis.setdefault(str(cr), set()).update(ims)
+        for cr, cu_v, st, im in (m.summary_metrics.get("attempt_identity_spans") or ()):
+            has_any_spans = True
+            spans_by_crnti.setdefault(str(cr), []).append((cu_v, float(st), im))
+
+    if sig_mods:
+        untrusted = [m for m in sig_mods if m.summary_metrics.get("concurrent_packing_detected")
+                     or m.summary_metrics.get("reliability_status") == "untrusted"]
+        trusted = [m for m in sig_mods if m not in untrusted]
+        all_causes, fail_sub = Counter(), Counter()
+        for m in sig_mods:
+            all_causes.update({k: int(v or 0) for k, v in (m.summary_metrics.get("release_causes") or {}).items()})
+        normal_causes = {"unknown", "Nas=deregister", "RadioNetwork=user-inactivity", "RadioNetwork=normal-release"}
+        abn_causes = [(k, v) for k, v in all_causes.most_common() if k not in normal_causes and v > 0][:3]
+        seg = ""
+        if untrusted and not trusted:
+            mc = lambda k: sum(int(m.summary_metrics.get(k, 0) or 0) for m in untrusted)
+            seg = (f"信令明文 RRC Setup {mc('rrc_setup_req')}、Reg Accept {mc('reg_accept')}、"
+                   f"PDU Accept {mc('pdu_accept')}、Deregister 请求 {mc('deregister_req')}、"
+                   f"显式拒绝 {mc('explicit_reject_count')}（并发打包导致帧级失败数失真，已忽略）")
+        else:
+            t_att = sum(int(m.summary_metrics.get("total_attempts", 0) or 0) for m in trusted)
+            t_succ = sum(int(m.summary_metrics.get("success_count", 0) or 0) for m in trusted)
+            t_pdu = sum(int(m.summary_metrics.get("pdu_established", 0) or 0) for m in trusted)
+            t_fail = imsi_fail_cnt = imsi_fail_uniq = audit_cnt = 0
+            for m in trusted:
+                sm = m.summary_metrics
+                partial = sm.get("reliability_status") == "partial_degraded"
+                ims = sm.get("imsi_stats") or {}
+                t_fail += int(sm.get("reliable_failure_total", sm.get("failure_total", 0)) if partial else (sm.get("failure_total", 0) or 0))
+                fsrc = (sm.get("reliable_failure_subtypes") if partial and "reliable_failure_subtypes" in sm
+                        else sm.get("failure_subtypes")) or {}
+                fail_sub.update({k: int(v or 0) for k, v in fsrc.items()})
+                imsi_fail_cnt += int(ims.get("reliable_failed_retry_with_imsi", ims.get("failed_retry_with_imsi", 0)) if partial else (ims.get("failed_retry_with_imsi", 0) or 0))
+                imsi_fail_uniq += int(ims.get("reliable_failed_retry_unique_imsi", ims.get("failed_retry_unique_imsi", 0)) if partial else (ims.get("failed_retry_unique_imsi", 0) or 0))
+                if partial:
+                    audit_cnt += len(sm.get("access_failure_audit") or ())
+            seg = (f"信令共 {t_att} 次接入（成功 {t_succ}" + (f"，失败 {t_fail}" if t_fail else "")
+                   + f"，PDU 建立 {t_pdu}）") if t_att else ""
+            if imsi_succ_uniq > 0:
+                seg += f"{'，' if seg else ''}依据明文 IMSI 识别至少 {imsi_succ_uniq} 个成功建链唯一终端"
+            if audit_cnt:
+                seg += f"（另有 {audit_cnt} 次受局部降级影响已转入审计）"
+            if untrusted:
+                seg += "；另含并发打包失真信令模块，其帧级失败数已忽略"
+        if all_causes["Nas=deregister"]:
+            seg += f"{'、' if seg else '信令共 '}{all_causes['Nas=deregister']} 次主动注销（Nas=deregister）"
+        if all_causes["RadioNetwork=user-inactivity"]:
+            seg += f"{'、' if seg else '信令共 '}{all_causes['RadioNetwork=user-inactivity']} 次无业务释放（user-inactivity）"
+        if abn_causes:
+            seg += ("；" if seg else "") + "异常释放原因：" + "、".join(f"{k} {v} 次" for k, v in abn_causes)
+        if not (untrusted and not trusted) and t_fail > 0 and fail_sub:
+            top_sub = "、".join(f"{k} {v} 次" for k, v in fail_sub.most_common(3))
+            retry_note = f"（其中 {imsi_fail_cnt} 次重连经 5G-S-TMSI-Part1 关联到 {imsi_fail_uniq} 个已知终端）" if imsi_fail_cnt else ""
+            seg += ("；" if seg else "") + f"主要失败阶段：{top_sub}{retry_note}"
+        if seg:
+            parts.append(seg)
+            sig_ev = (next((e for e in items if e.source == SourceType.SIGNALING and e.category == "access_summary"), None)
+                      or next((e for e in items if e.source == SourceType.SIGNALING and e.scope == "cohort_summary"), None))
+            if sig_ev:
+                eids.append(sig_ev.evidence_id)
+    if du_rels:
+        rntis = len({r["rnti"] for r in du_rels if r.get("rnti") is not None})
+        ok_cnt = sum(1 for r in du_rels if r.get("severity") == Severity.NORMAL or (r.get("air") or {}).get("recovered"))
+        abn_rels = [r for r in du_rels if (r.get("air") or {}).get("sustained") or r.get("severity") in ALERT]
+        du_seg = f"DU 日志时段覆盖 {len(du_rels)} 次释放（{rntis} 个 RNTI），其中 {ok_cnt} 次释放前空口正常、{len(abn_rels)} 次空口异常"
+        if abn_rels and (spans_by_crnti or crnti_to_imsis):
+            abn_imsis, unmapped = set(), set()
+            for r in abn_rels:
+                if (rv := r.get("rnti")) is None:
+                    continue
+                rk, resolved = str(rv), None
+                cu_k = str(r["cu_ue_id"]) if r.get("cu_ue_id") is not None else None
+                rel_ts = parse_timestamp(r["timestamp_utc"]).timestamp() if r.get("timestamp_utc") else None
+                if rk in spans_by_crnti:
+                    cands = [sp for sp in spans_by_crnti[rk]
+                             if (rel_ts is None or sp[1] <= 0 or sp[1] <= rel_ts + 2.0)
+                             and not (cu_k is not None and sp[0] is not None and sp[0] != cu_k)]
+                    cu_hits = [sp for sp in cands if cu_k is not None and sp[0] == cu_k]
+                    pool = cu_hits or cands
+                    if pool:
+                        uniq_ims = {sp[2] for sp in pool}
+                        resolved = next(iter(uniq_ims)) if len(uniq_ims) == 1 else (max(cu_hits, key=lambda s: s[1])[2] if cu_hits else None)
+                elif not has_any_spans and cu_k is None and rel_ts is None:
+                    ims = crnti_to_imsis.get(rk)
+                    if ims and len(ims) == 1:
+                        resolved = next(iter(ims))
+                (abn_imsis.add(resolved) if resolved else unmapped.add(rv))
+            if abn_imsis:
+                rest = f"，其余 {imsi_succ_uniq - len(abn_imsis)} 个未发生异常释放" if not unmapped and imsi_succ_uniq > len(abn_imsis) else ""
+                unm = f"，另有 {len(unmapped)} 个未映射 RNTI" if unmapped else ""
+                du_seg += f"（按 IMSI 去重对应 {len(abn_imsis)} 个唯一终端异常释放{rest}{unm}）"
+            elif unmapped:
+                du_seg += f"（{len(unmapped)} 个异常释放 RNTI 未映射到明文 IMSI）"
+        parts.append(du_seg)
+        du_ev = (next((e for e in items if e.source == SourceType.DU_DEBUG and e.scope == "cohort_summary" and e.category == "ue_release"), None)
+                 or next((e for e in items if e.source == SourceType.DU_DEBUG and e.category == "ue_release"), None))
+        if du_ev:
+            eids.append(du_ev.evidence_id)
+    if not parts or not eids:
+        return None
+    ids = "".join(f"[{eid}]" for eid in dict.fromkeys(eids))
+    return f"{ids} 群体汇总：{'；'.join(parts)}（明细仅展示前 5 条代表样本，非仅 5 个终端）。"
+
+
 def _rules(group, items, group_modules=()):
+    if cohort := _cohort_summary(group, items, group_modules):
+        yield cohort
     if group.is_joint:
         yield from _align(items, group_modules)
     for e in items:
@@ -302,9 +428,15 @@ def _digest(groups, by_id, audit, suggestions):
             hint += "已有 PHY 与本次不同时段。"
     if any(e.metrics.get("expected_release") for e in by_id.values()):
         hint += "\n按核实的释放原因定界。已恢复的短时波动不算掉线；长时段频偏仅供参考，不能据此认定掉线。"
-    remaining = 2400 - len(hint)
+    priority_rules = [
+        (g.group_id, rule, "初判 " + rule)
+        for g in groups for rule in g.rule_preliminary_findings if "群体汇总：" in rule
+    ]
+    priority_eids = {eid for _, rule, _ in priority_rules for eid in re.findall(r"\[(E\d+)\]", rule)}
+    reserved = sum(len(line) + 1 for _, _, line in priority_rules)
+    remaining = 2400 - len(hint) - reserved
     kept = set()
-    for _, gid, eid, line in sorted(candidates, key=lambda c: -c[0]):
+    for _, gid, eid, line in sorted(candidates, key=lambda c: (c[2] not in priority_eids, -c[0])):
         cost = len(line) + 1
         if len(lines[gid]) == 1:
             cost += len(lines[gid][0]) + 1
@@ -312,8 +444,15 @@ def _digest(groups, by_id, audit, suggestions):
             lines[gid].append(line)
             remaining -= cost
             kept.add(eid)
+    remaining += reserved
+    for gid, rule, line in priority_rules:
+        if set(re.findall(r"\[(E\d+)\]", rule)) <= kept and len(line) + 1 <= remaining:
+            lines[gid].insert(1, line)
+            remaining -= len(line) + 1
     for g in groups:
         for rule in g.rule_preliminary_findings:
+            if "群体汇总：" in rule:
+                continue
             line = "初判 " + rule
             if set(re.findall(r"\[(E\d+)\]", rule)) <= kept and len(line) + 1 <= remaining:
                 lines[g.group_id].append(line)

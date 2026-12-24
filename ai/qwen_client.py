@@ -55,16 +55,31 @@ def _offline(pack, mode, model):
     normal = bool(releases) and all(e.metrics.get("expected_release") for e in releases)
     lookup = {e.evidence_id: e for e in pack.evidences}
     groups = sorted(pack.groups, key=lambda g: not g.is_joint) if mode == "mock" else []
+    cohort_info: tuple[str, set[str]] | None = None
     for group in groups:
         rules = group.rule_preliminary_findings
+        has_cohort = any("群体汇总：" in r for r in rules)
         used = set()
         label = "联合分析" if group.is_joint else "单项分析"
+        rep_samples, rep_ids = [], []
         for rule in rules:
             ids = re.findall(r"\[(E\d+)\]", rule)
             if not ids or not set(ids) <= set(group.evidence_ids):
                 continue
             used.update(ids)
-            findings.append(dict(title=label, detail=re.sub(r"\[E\d+\]", "", rule).strip(), cited_ids=ids))
+            clean_rule = re.sub(r"\[E\d+\]", "", rule).strip()
+            if "群体汇总：" in rule:
+                if cohort_info is None:
+                    cohort_info = (clean_rule, set(group.evidence_ids))
+                findings.append(dict(title=f"{label}（群体汇总）", detail=clean_rule, cited_ids=ids))
+            elif has_cohort and re.search(r"UE \S+（RNTI \d+）", clean_rule):
+                rep_samples.append(clean_rule)
+                rep_ids.extend(ids)
+            else:
+                findings.append(dict(title=label, detail=clean_rule, cited_ids=ids))
+        if rep_samples:
+            findings.append(dict(title=f"{label}（代表样本）", detail="典型代表样本：" + "；".join(rep_samples[:3]),
+                                 cited_ids=list(dict.fromkeys(rep_ids))))
         for eid in group.evidence_ids:
             e = lookup[eid]
             reject = e.source == SourceType.SIGNALING and (e.metrics.get("explicit_reject_count", 0) > 0
@@ -72,7 +87,8 @@ def _offline(pack, mode, model):
                          and e.severity in (Severity.CRITICAL, Severity.WARN)))
             if not reject and e.severity not in (Severity.CRITICAL, Severity.WARN):
                 continue
-            if eid not in used:
+            skip_dup = has_cohort and e.scope == "single_ue" and e.category in ("ue_release", "access_failure")
+            if eid not in used and not skip_dup:
                 findings.append(dict(title=f"{label} {e.category}", detail=e.summary, cited_ids=[eid]))
             if e.source == SourceType.DU_DEBUG and (e.metrics.get("sustained") or
                     e.category == "scheduler_timeout" or e.severity == Severity.CRITICAL):
@@ -100,11 +116,24 @@ def _offline(pack, mode, model):
         e = lookup[eid]
         severity = e.severity.value
         if e.category == "log_error_group":
-            verdict = f"{'CU' if domain == 'CU/RRC' else '基站'} 调测出现异常记录，需核对业务影响。"
+            base_verdict = f"{'CU' if domain == 'CU/RRC' else '基站'} 调测出现异常记录，需核对业务影响。"
         elif domain == UNKNOWN and releases:
-            verdict = "释放前存在无线波动，证据不足以认定为持续空口掉线。"
+            base_verdict = "释放前存在无线波动，证据不足以认定为持续空口掉线。"
         else:
-            verdict = f"建议优先检查：{e.summary}"
+            base_verdict = f"建议优先检查：{e.summary}"
+        if cohort_info and eid in cohort_info[1]:
+            core_txt = cohort_info[0].removeprefix("群体汇总：").split("（明细仅展示前")[0].rstrip("。")
+            has_drop = not re.search(r"(?<!\d)0 次空口异常", core_txt) and any(
+                (lookup[ge].source == SourceType.DU_DEBUG and (
+                    (lookup[ge].category == "ue_release" and (lookup[ge].severity in (Severity.CRITICAL, Severity.WARN) or lookup[ge].metrics.get("sustained")))
+                    or (lookup[ge].category == "air_interface_drop" and lookup[ge].severity in (Severity.CRITICAL, Severity.WARN))
+                )) or (lookup[ge].source == SourceType.SIGNALING and lookup[ge].category == "ue_release"
+                       and lookup[ge].severity in (Severity.CRITICAL, Severity.WARN))
+                for ge in cohort_info[1]
+            )
+            verdict = f"存在异常掉线，优先排查 {domain}。{core_txt}。" if has_drop else f"{base_verdict} {core_txt}。"
+        else:
+            verdict = base_verdict
         confidence = 0.7 if domain != UNKNOWN else 0.0
         action = f"核对 [{eid}] 对应时段的原始记录，分组复查其他告警"
     draft = dict(title=f"{domain} 复核", severity=severity, phenomenon=verdict,

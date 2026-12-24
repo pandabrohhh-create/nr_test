@@ -5,7 +5,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from .standalone_tools import Preview
 
-SCRIPT = Path(__file__).resolve().parents[2] / "freqoffset_handle_cpcs_u1632.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "freqoffset_handle_cpcs_u1632.py"
 ARTIFACTS = ("流1_频偏分析图.png", "流2_频偏分析图.png", "流1_频偏分析图.pdf", "流2_频偏分析图.pdf", "频偏数据.csv", "统计信息.txt")
 STAGES = {"launch": "启动", "load": "加载", "filter": "过滤", "save": "保存", "plot": "绘图", "verify": "核验", "timeout": "超时", "protocol": "协议", "cancelled": "取消"}
 RUNNER = r"""

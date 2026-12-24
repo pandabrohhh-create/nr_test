@@ -119,13 +119,25 @@ def test_edge_cases_and_failure_paths(tmp_path, case, body, expect_ok, expect_st
         assert extra["reason_part"] in res["reason"]
 
 
-def test_workbench_min_width_and_dynamic_phy_binding():
+def test_workbench_min_width_and_dynamic_phy_binding(tmp_path):
+    assert phy_mod.SCRIPT.resolve() == (ROOT / "tools" / "freqoffset_handle_cpcs_u1632.py").resolve()
+    assert phy_mod.SCRIPT.is_file()
+
     root = tk.Tk()
     try:
         app = Workbench(root)
         root.geometry("1020x690+20+20")
         root.update_idletasks()
         root.update()
+        assert root.title() == "5G智能诊断聚合工作台"
+        assert app.nav_title.cget("text") == "智能诊断工作台"
+
+        # 4 个日志槽位于左 2/3（列 0、1），且在 1020x690 下零裁切
+        assert list(app.cards.keys()) == ["pcap", "du", "cu", "phy"]
+        for key, (card, _, _) in app.cards.items():
+            assert card.winfo_width() >= card.winfo_reqwidth(), (key, card.winfo_width(), card.winfo_reqwidth())
+
+        # 右 1/3 专项独立工具三按钮：信令解码位于上 1/2，频偏画图/Ping画图位于下 1/2，均零裁切
         assert len(app.tool_buttons) == 3
         assert [b.cget("text") for b in app.tool_buttons] == ["信令解码", "频偏画图", "Ping画图"]
         for btn in app.tool_buttons:
@@ -133,6 +145,22 @@ def test_workbench_min_width_and_dynamic_phy_binding():
             assert btn.winfo_reqwidth() > 0
             assert btn.winfo_width() >= btn.winfo_reqwidth(), (
                 btn.cget("text"), btn.winfo_width(), btn.winfo_reqwidth())
+        b_dec, b_phy, b_ping = app.tool_buttons
+        assert b_dec.winfo_y() + b_dec.winfo_height() <= b_phy.winfo_y() + 2
+        assert abs(b_phy.winfo_y() - b_ping.winfo_y()) <= 2
+        assert b_dec.winfo_width() > b_phy.winfo_width()
+
+        # CU 调测/统计槽自动分流：yzb / 调试标记 -> cu_debug，STATISTICS / 兜底 -> cu_stats
+        f_yzb = _write_log(tmp_path, "gnb_cu_001.yzb.log", "[2026-12-21T02:00:00][DBG] init\n")
+        f_dbg = _write_log(tmp_path, "cu_trace_extra.log", "[2026-12-21T02:00:01] hdlUeCloseEvt:ueId=1\n")
+        f_stat = _write_log(tmp_path, "gnb_cu_54.log", "UE CONN MGR STATISTICS\nRRC_SETUP_REQ 10\n")
+        f_other = _write_log(tmp_path, "cu_plain.log", "plain counter snapshot\n")
+        app.assign("cu", [str(f_yzb), str(f_dbg), str(f_stat), str(f_other)])
+        assert app.inputs["cu_debug"] == [str(f_yzb), str(f_dbg)]
+        assert app.inputs["cu_stats"] == [str(f_stat), str(f_other)]
+        assert "4 份" in app.cards["cu"][1].cget("text")
+        app.assign("cu", [])
+        assert app.inputs["cu_debug"] == [] and app.inputs["cu_stats"] == []
 
         # 点击时动态读取 self.inputs["phy"][:1]
         app.assign("phy", ["first_phy.log", "second_phy.log"])

@@ -1,4 +1,4 @@
-"""以只读方式使用同级 cpcs_cdl 提供的 TShark 查询和接入状态机。"""
+"""使用内置 tools/cpcs_cdl 提供的 TShark 查询和接入状态机。"""
 import re
 import subprocess
 import sys
@@ -10,7 +10,7 @@ from core.schemas import EvidenceItem, ModuleResult, Severity, SourceType, compa
 from core.time_align import to_local_str, to_utc_iso
 from ._common import DEFAULTS, add_evidence
 
-UPSTREAM = Path(__file__).resolve().parents[2] / "cpcs_cdl"
+UPSTREAM = Path(__file__).resolve().parents[1] / "tools" / "cpcs_cdl"
 NOISE = re.compile(r"Measurement\s*Report|\bPaging\b", re.I)
 RELEASE = re.compile(r"UEContextRelease(?:Command|Request)", re.I)
 CAUSE = re.compile(r"\[Cause:\s*([^\]]+)\]", re.I)
@@ -31,8 +31,8 @@ def _query(result):
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(UPSTREAM))
     try:
-        from project_runtime import find_tshark
-        from access_analysis import event_extractor
+        from project_runtime import DecodeContext, find_tshark
+        from access_analysis import backfill_cache, event_extractor
         from access_analysis.analyzer import analyze_access
         from access_analysis.models import AnalysisConfig, CaptureMetadata
     finally:
@@ -45,8 +45,9 @@ def _query(result):
     caps = event_extractor.TSharkCapabilities(tshark)
     if not caps.is_ready:
         raise ValueError(f"TShark 缺少必需字段 {caps.missing_required_fields}")
+    decode_ctx = DecodeContext.create(tshark, result.file_path)
     ext = event_extractor.extract_signaling_events_unified(
-        tshark, result.file_path, capabilities=caps)
+        tshark, result.file_path, decode_rules=list(decode_ctx.decode_rules), capabilities=caps)
     rc1 = ext.pass1_returncode
     if rc1:
         reason = "PCAP 尾包截断" if rc1 == 14 else "PCAP 可能截断或解码不完整"
@@ -71,6 +72,16 @@ def _query(result):
     report = analyze_access(key_events, capture, AnalysisConfig())
     report.extraction_diagnostics = diag
     result.warnings.extend(report.warnings)
+    if diag is not None and not getattr(diag, "unpack_degraded", False) and report.total_attempts > 0:
+        try:
+            key = backfill_cache.make_backfill_cache_key(
+                result.file_path, getattr(diag, "tshark_version", "") or "",
+                getattr(diag, "tshark_profile_fingerprint", "") or "",
+                getattr(diag, "unpacker_version", "") or "", decode_ctx.decode_rules)
+            if key:
+                backfill_cache.save_backfill_cache(key, backfill_cache.build_backfill_payload(report))
+        except (OSError, ValueError):
+            pass
     return report, key_events, physical_total
 
 
@@ -327,6 +338,42 @@ def analyze_signaling_pcap(pcap_path, thresholds=None) -> ModuleResult:
 
     key_frame_count = len({e.frame for e in events})
     sub_event_count = int(getattr(diag, "event_count", 0) or len(events))
+    succ_imsis = {a.imsi for a in report.access_attempts if a.result == "success" and getattr(a, "imsi", "")}
+    all_imsis = {a.imsi for a in report.access_attempts if getattr(a, "imsi", "")}
+    fail_with_imsi = [a for a in failed_attempts if getattr(a, "imsi", "")]
+    fail_imsis = {a.imsi for a in fail_with_imsi}
+    reliable_failed = ([] if distorted else [
+        a for a in failed_attempts
+        if not (reliability_status == "partial_degraded" and a.attempt_id in contaminated_ids)
+    ])
+    rel_fail_with_imsi = [a for a in reliable_failed if getattr(a, "imsi", "")]
+    rel_fail_imsis = {a.imsi for a in rel_fail_with_imsi}
+    imsi_stats = dict(
+        total_unique=len(all_imsis), success_unique=len(succ_imsis),
+        failed_only_unique=len(fail_imsis - succ_imsis),
+        failed_retry_with_imsi=len(fail_with_imsi), failed_retry_unique_imsi=len(fail_imsis),
+        reliable_failed_retry_with_imsi=len(rel_fail_with_imsi),
+        reliable_failed_retry_unique_imsi=len(rel_fail_imsis),
+    )
+    crnti_map: dict[str, set[str]] = {}
+    identity_spans: list[tuple[str, str | None, float, str]] = []
+    for a in report.access_attempts:
+        cr, im = getattr(a, "c_rnti", "") or "", getattr(a, "imsi", "") or ""
+        if cr and im:
+            crnti_map.setdefault(str(cr), set()).add(im)
+            cus = _attempt_ns_ids(a)["cu"]
+            cu_val = next(iter(cus)) if len(cus) == 1 else None
+            identity_spans.append((str(cr), cu_val, float(getattr(a, "start_time", 0.0) or 0.0), im))
+    attempt_identity_by_crnti = {k: sorted(v) for k, v in crnti_map.items()}
+    failure_subtypes = dict(Counter(
+        (getattr(a, "failure_subtype", "") or getattr(a, "failure_category", "") or "unknown")
+        for a in failed_attempts
+    ))
+    reliable_failure_total = counts["explicit_reject_count"] if distorted else len(reliable_failed)
+    reliable_failure_subtypes = dict(Counter(
+        (getattr(a, "failure_subtype", "") or getattr(a, "failure_category", "") or "unknown")
+        for a in reliable_failed
+    ))
     stats = dict(total_frames=total, key_frames=key_frame_count, sub_event_count=sub_event_count,
                  total_attempts=report.total_attempts, success_count=report.success_count,
                  failure_total=report.failure_total, unclassified_count=report.unclassified_count,
@@ -334,7 +381,12 @@ def analyze_signaling_pcap(pcap_path, thresholds=None) -> ModuleResult:
                  release_count=len(anchors), release_causes=dict(causes),
                  unpacked_ok_frames=unpacked_ok, unpacked_failed_frames=unpacked_failed,
                  reliability_status=reliability_status, concurrent_packing_detected=distorted, **counts)
-    result.summary_metrics = dict(stats, releases=anchors, access_failure_audit=audit_failures)
+    result.summary_metrics = dict(
+        stats, releases=anchors, access_failure_audit=audit_failures,
+        imsi_stats=imsi_stats, attempt_identity_by_crnti=attempt_identity_by_crnti,
+        attempt_identity_spans=identity_spans, failure_subtypes=failure_subtypes,
+        reliable_failure_total=reliable_failure_total, reliable_failure_subtypes=reliable_failure_subtypes,
+    )
 
     if packed and reliability_status != "exact":
         result.warnings.append("存在单帧多条释放消息，释放按消息计数；接入统计沿用上游帧级关联，需复核并发归属")

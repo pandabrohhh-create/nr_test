@@ -1,4 +1,5 @@
 """单遍扫描 DU 轮转文件，按释放代次隔离空口采样及释放收尾报错。"""
+import json
 import re
 from collections import Counter, defaultdict, deque
 from datetime import timedelta
@@ -7,7 +8,8 @@ from statistics import fmean
 
 from core.schemas import EvidenceItem, ModuleResult, Severity, SourceType, compact_evidences_by_category
 from core.time_align import order_rotated_log_files, parse_timestamp, to_local_str, to_utc_iso
-from ._common import DEFAULTS, save_plot, stats_box
+from ._common import DEFAULTS, save_plot
+from ._du_plot import _SEV_LABELS, _draw, render_du_release_chart
 
 STAMP = re.compile(r"\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)\]")
 UE = re.compile(r"\b(?:rnti|ue_?id|ue)\s*[\[=:]\s*(\d+)", re.I)
@@ -144,68 +146,6 @@ def _air(samples, limits, release):
     return air, level
 
 
-def _draw(fig, record, samples, window, limits=DEFAULTS):
-    axes = fig.subplots(3, 1, sharex=True)
-    t = parse_timestamp(record["timestamp_utc"])
-    series = [[((ts - t).total_seconds(), v[k]) for ts, v in samples if k in v]
-              for k in ("sinr", "imcs", "ucacknack")]
-    first = min((x for points in series for x, _ in points), default=-window)
-    left = min(-0.92, max(-window, first - 0.25))
-    air = record["air"]
-    cu = record["cu_ue_id"] if record["cu_ue_id"] is not None else "未知"
-    fig.suptitle(f"RNTI {record['rnti']}（CU UE {cu}）释放前空口指标变化", fontsize=16, color="#142f50")
-    facts = []
-    for key, name, unit in (("ul_bler_pct", "UL BLER 均值", "%"), ("min_sinr_db", "最低 SINR", " dB"),
-                            ("imcs", "平均 MCS", "")):
-        value = air.get(key)
-        facts.append(name + (" 未记录" if value is None else f" {value:.2f}{unit}"))
-    facts.append(f"释放收尾忽略 {record['guard_noise_count']} 条报错")
-    axes[0].set_title("   ·   ".join(facts), fontsize=10, color="#425777", pad=12)
-    blue, orange, red = "#154c91", "#d88409", "#ce3649"
-    for ax, points, label in zip(axes, series, ("上行 SINR (dB)", "上行 MCS", "滑动 BLER (%)")):
-        ax.set_ylabel(label)
-        ax.set_xlim(left, 0.08)
-        ax.set_axisbelow(True)
-        ax.grid(color="#e5ebf3", lw=0.65)
-        ax.axvline(0, color=red, ls="--", lw=1.1)
-        ax.text(0.99, 0.94, "释放命令到达", transform=ax.transAxes, color=red, fontsize=9,
-                ha="right", va="top", bbox=dict(fc="white", ec="none", alpha=0.88))
-        if not points:
-            stats_box(ax, "未记录")
-            continue
-        x, y = zip(*points)
-        if ax is axes[1]:
-            ax.step(x, y, where="post", color="#078467", lw=1.6, marker="." if len(x) == 1 else None)
-            ax.margins(y=0.2)
-            continue
-        if ax is axes[0]:
-            warn = limits["du_sinr_warn_db"]
-            ax.axhline(warn, color=orange, ls="--", lw=1, label=f"警戒 {warn:g} dB")
-            ax.plot(x, y, color=blue, lw=1.5)
-            ax.fill_between(x, y, warn, where=[v < warn for v in y], interpolate=True, color=red, alpha=0.17)
-            idx, unit, color = y.index(min(y)), " dB", blue
-        else:
-            # 保持原有最近 20 条 CRC 的滑动窗口。
-            y = [100 * y[max(0, i-19):i+1].count(0) / min(20, i+1) for i in range(len(y))]
-            ax.plot(x, y, lw=1.6, color="#e65727")
-            ax.fill_between(x, 0, y, color="#f87d42", alpha=0.18)
-            for key, title, c in (("warn", "警告", orange), ("critical", "严重", red)):
-                limit = limits[f"du_ul_bler_{key}_pct"]
-                ax.axhline(limit, color=c, ls="--", lw=1, label=f"{title} {limit:g}%")
-            idx, unit, color = y.index(max(y)), "%", red
-        ax.margins(y=0.42 if ax is axes[2] else 0.28)
-        if ax is axes[2]:
-            ax.set_ylim(bottom=0)
-        ax.legend(loc="upper left", ncol=2, fontsize=9, frameon=False)
-        ax.scatter(x[idx], y[idx], s=30, color=color, zorder=4)
-        dx = 10 if x[idx] < left / 2 else -10
-        dy = 7 if ax is axes[2] else -14
-        ax.annotate(f"{y[idx]:.3g}{unit}", (x[idx], y[idx]), xytext=(dx, dy),
-                    textcoords="offset points", ha="left" if dx > 0 else "right", color=color,
-                    bbox=dict(fc="white", ec="none", alpha=0.9))
-    axes[-1].set_xlabel("相对释放时间（秒）")
-
-
 def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResult:
     result = ModuleResult(SourceType.DU_DEBUG)
     limits = {**DEFAULTS, **(thresholds or {})}
@@ -219,6 +159,7 @@ def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResul
     bsr_n = zeros = bsr_max = rb_n = rb_total = rb_max = crc_n = nack = 0
     first_sample = None
     best = None
+    plot_samples: dict[str, tuple[dict, list, int, str, str]] = {}
     rank = {Severity.CRITICAL: 2, Severity.WARN: 1, Severity.NORMAL: 0, Severity.INFO: 0}
     try:
         for name, n, stamp, line in debug_lines(file_paths, result):
@@ -264,6 +205,15 @@ def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResul
                 record.update(pending.pop(rnti, {}))
                 releases[rnti, seq] = record
                 if any("sinr" in v or "imcs" in v or "ucacknack" in v for _, v in samples):
+                    compact = [
+                        (round((ts - t).total_seconds(), 4),
+                         {k: v[k] for k in ("sinr", "imcs", "ucacknack") if k in v})
+                        for ts, v in samples if any(k in v for k in ("sinr", "imcs", "ucacknack"))
+                    ]
+                    is_dropped = level in (Severity.CRITICAL, Severity.WARN) or bool(air.get("sustained"))
+                    grp = "dropped" if is_dropped else "normal"
+                    kind = "dropped_release" if is_dropped else "normal_release"
+                    plot_samples[f"{rnti}#{seq}"] = (record, compact, len(plot_samples), grp, kind)
                     if best is None or rank[level] > rank[best[0]["severity"]]:
                         best = record, samples
                 continue
@@ -389,8 +339,67 @@ def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResul
                 "", result.source, Severity.INFO, "scheduling_traffic", to_utc_iso(stamp), to_local_str(stamp),
                 f"BSR=0 占比 {share}，平均调度 RB 数 {allocation}，{note}。",
                 {"file": name, "lines": [n]}, scheduling))
+        # 补齐在线未释放终端：扫描结束后遍历 history 剩余 RNTI，截取末段 window 秒空口采样
+        best_online = None
+        for rnti in sorted(history):
+            raw_q = history[rnti]
+            if not any("sinr" in v or "imcs" in v or "ucacknack" in v for _, v in raw_q):
+                continue
+            t_last = raw_q[-1][0]
+            samples = [(ts, v) for ts, v in raw_q if t_last - before <= ts <= t_last]
+            air, level = _air(samples, limits, t_last)
+            compact = [
+                (round((ts - t_last).total_seconds(), 4),
+                 {k: v[k] for k in ("sinr", "imcs", "ucacknack") if k in v})
+                for ts, v in samples if any(k in v for k in ("sinr", "imcs", "ucacknack"))
+            ]
+            if not compact:
+                continue
+            online_rec = dict(rnti=rnti, release_seq=0, cu_ue_id=None, timestamp_utc=to_utc_iso(t_last),
+                              severity=level, air=air, guard_noise_count=0, kind="online")
+            plot_samples[f"{rnti}#online"] = (online_rec, compact, len(plot_samples), "normal", "online")
+            if best_online is None or rank[level] > rank[best_online[0]["severity"]]:
+                best_online = online_rec, samples
+        if best is None and best_online is not None:
+            best = best_online
+
         if best and output_dir is not None:
-            save_plot(result, output_dir, "du", (10, 7), lambda fig: _draw(fig, *best, window, limits))
+            ordered = sorted(
+                plot_samples.items(),
+                key=lambda kv: (
+                    0 if kv[1][3] == "dropped" else 1,
+                    -rank[kv[1][0]["severity"]] if kv[1][3] == "dropped" else (0 if kv[1][4] == "normal_release" else 1),
+                    kv[1][2] if kv[1][3] == "dropped" else kv[1][0]["rnti"],
+                    kv[1][0].get("release_seq", 0),
+                ),
+            )
+            default_key = ordered[0][0]
+            default_rec, default_compact = ordered[0][1][0], ordered[0][1][1]
+            save_plot(result, output_dir, "du", (10, 7), lambda fig: _draw(fig, default_rec, default_compact, window, limits))
+            candidates, series_items = [], {}
+            for key, (rec, compact, _, grp, kind) in ordered:
+                sev = rec["severity"]
+                sev_val = sev.value if isinstance(sev, Severity) else str(sev)
+                sev_txt = _SEV_LABELS.get(sev, sev_val)
+                if kind == "online":
+                    label = f"RNTI {rec['rnti']} · 在线未释放 [{sev_txt}]"
+                else:
+                    cu_txt = f"CU UE {rec['cu_ue_id']}" if rec["cu_ue_id"] is not None else "CU UE 未知"
+                    label = f"RNTI {rec['rnti']} · 第{rec['release_seq']}次 · {cu_txt} [{sev_txt}]"
+                candidates.append(dict(
+                    key=key, rnti=rec["rnti"], release_seq=rec["release_seq"], cu_ue_id=rec["cu_ue_id"],
+                    severity=sev_val, group=grp, kind=kind, label=label,
+                ))
+                series_items[key] = dict(
+                    rnti=rec["rnti"], release_seq=rec["release_seq"], cu_ue_id=rec["cu_ue_id"],
+                    timestamp_utc=rec["timestamp_utc"], guard_noise_count=rec["guard_noise_count"],
+                    kind=kind, air={k: rec["air"].get(k) for k in ("ul_bler_pct", "min_sinr_db", "imcs")},
+                    samples=compact,
+                )
+            series_path = Path(output_dir) / "du_release_series.json"
+            series_path.write_text(json.dumps(dict(window=window, default_key=default_key, items=series_items),
+                                              ensure_ascii=False), encoding="utf-8")
+            result.summary_metrics.update(plot_candidates=candidates, series_file=str(series_path), default_key=default_key)
     except (OSError, ValueError) as exc:
         result.status = "error"
         result.warnings.append(str(exc))

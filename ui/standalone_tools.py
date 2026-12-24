@@ -10,7 +10,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-DECODER = Path(__file__).resolve().parents[2] / "cpcs_cdl" / "5G信令解码工具.py"
+DECODER = Path(__file__).resolve().parents[1] / "tools" / "cpcs_cdl" / "5G信令解码工具.py"
 BOOT = """
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("signal_decoder", sys.argv[1])
@@ -27,7 +27,7 @@ app.mainloop()
 
 def open_decoder(files):
     if not DECODER.is_file():
-        return messagebox.showerror("无法启动", "未找到原信令解码工具，请检查 cpcs_cdl 目录。")
+        return messagebox.showerror("无法启动", "未找到内置信令解码工具，请检查 tools/cpcs_cdl 目录。")
     args = [sys.executable, "-B", "-c", BOOT, str(DECODER)]
     if files:
         args.append(str(Path(files[0]).resolve()))

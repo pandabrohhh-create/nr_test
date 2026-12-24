@@ -10,7 +10,7 @@ from core.correlator import build_evidence_pack
 from core.schemas import Severity
 
 LOAD = Path(r"D:\3.0CHANPIN_CESHI\3.2.2\log\AI\128ue")
-UPSTREAM = Path(__file__).resolve().parents[2] / "cpcs_cdl"
+UPSTREAM = Path(__file__).resolve().parents[1] / "tools" / "cpcs_cdl"
 
 
 def _import_upstream_models():
@@ -422,6 +422,12 @@ def test_128ue_time_span_phy_isolation_and_du_alignment():
         "UE 1（RNTI 17018）" in f and "注销" in f and "预期正常释放" in f
         for f in joint.rule_preliminary_findings
     )
+    # 128UE 群体释放全量汇总：置于初判首位并进入 2400 字 prompt_digest，注明仅展示代表样本
+    cohort = joint.rule_preliminary_findings[0]
+    for token in ("群体汇总", "640 次接入", "512 次主动注销", "420 次释放", "0 次空口异常", "非仅 5 个终端"):
+        assert token in cohort, (token, cohort)
+        assert token in pack.prompt_digest, (token, pack.prompt_digest)
+    assert len(pack.prompt_digest) <= 2400
 
 
 def test_correlator_align_full_releases_lookup_beyond_top5_and_namespace_guard():
@@ -676,5 +682,610 @@ def test_p1_2_optional_bug_draft_prompt_cleanup_and_overall_verdict_cross_group_
     guard = verify_diagnosis(pack, cross)
     assert guard.passed is False
     assert "总体结论存在跨组污染，引用了不同时间组的证据" in guard.warnings
+
+
+@pytest.mark.skipif(not LOAD.is_dir(), reason="缺少 128ue 真机样本")
+def test_du_128ue_plot_candidates_and_on_demand_render(tmp_path):
+    """v1.1 批次 3A：128ue DU 首诊仅出 1 张默认图，同时持久化全部可绘图候选并支持按需渲染合法 PNG。"""
+    from analyzers.du_drop_analyzer import analyze_du_logs, render_du_release_chart
+
+    files = sorted(LOAD.glob("gnb_du_*.yzb.log"))
+    r = analyze_du_logs(files, output_dir=tmp_path)
+    assert r.status == "ok"
+    assert len(r.chart_paths) == 1 and len(list(tmp_path.glob("*.png"))) == 1
+
+    cands = r.summary_metrics.get("plot_candidates") or []
+    assert len(cands) > 100
+    assert {17017, 17018, 17019} <= {c["rnti"] for c in cands}
+    series_file = Path(r.summary_metrics["series_file"])
+    assert series_file.is_file() and r.summary_metrics["default_key"] == cands[0]["key"]
+
+    out2 = tmp_path / "du_charts" / f"du_rnti_{cands[1]['rnti']}_seq{cands[1]['release_seq']}.png"
+    out3 = tmp_path / "du_charts" / f"du_rnti_{cands[2]['rnti']}_seq{cands[2]['release_seq']}.png"
+    p2 = render_du_release_chart(series_file, cands[1]["key"], out2)
+    p3 = render_du_release_chart(series_file, cands[2]["key"], out3)
+    for p in (p2, p3):
+        assert p.is_file() and p.stat().st_size > 0
+        assert p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    # 同一 key 二次调用直接缓存命中，不重绘文件
+    mtime_before = p2.stat().st_mtime_ns
+    assert render_du_release_chart(series_file, cands[1]["key"], out2) == p2
+    assert p2.stat().st_mtime_ns == mtime_before
+
+
+def test_chart_panel_multi_ue_rnti_switch_open_target_and_clear(tmp_path):
+    """v1.1 批次 3A：真实 Tk Workbench/ChartPanel 切换多终端 RNTI、更新外部大图目标、切回 PHY 与清空隐藏工具条。"""
+    import base64
+    import time
+    import tkinter as tk
+    from analyzers.du_drop_analyzer import analyze_du_logs
+    from core.schemas import ModuleResult, SourceType
+    from ui.workbench_app import Workbench
+
+    lines = []
+    for idx, (rnti, cu_id) in enumerate(((17017, 0), (17018, 1), (17019, 2))):
+        sec = 10 + idx * 5
+        lines.append(f"[2026-12-21T02:20:{sec - 2:02d}.100] rgSCHLvl1TomCrcInd rnti[{rnti}] sinr[{25 - idx}] iMcs[{12 + idx}] ucAckNack[1]\n")
+        lines.append(f"[2026-12-21T02:20:{sec - 1:02d}.500] rgSCHLvl1TomCrcInd rnti[{rnti}] sinr[{24 - idx}] iMcs[{13 + idx}] ucAckNack[1]\n")
+        lines.append(f"[2026-12-21T02:20:{sec:02d}.000] handle_ue_ctx_rel_cmd ueid[{rnti}]\n")
+        lines.append(f"[2026-12-21T02:20:{sec:02d}.010] send_f1ap_ue_rel_req({rnti}:{cu_id})\n")
+    du_log = tmp_path / "gnb_du_synth_1.yzb.log"
+    du_log.write_text("".join(lines), encoding="utf-8")
+    du_mod = analyze_du_logs([du_log], output_dir=tmp_path / "charts")
+    assert len(du_mod.summary_metrics["plot_candidates"]) == 3
+
+    phy_png = tmp_path / "charts" / "phy.png"
+    phy_png.write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    ))
+    phy_mod = ModuleResult(SourceType.PHY_FREQOFFSET, "phy.log", chart_paths=[str(phy_png)],
+                           summary_metrics={"tdd_pattern": "1D1S3U"})
+
+    root = tk.Tk()
+    root.withdraw()
+    opened = []
+    try:
+        app = Workbench(root)
+        app.chart_panel._on_open = lambda p: opened.append(p)
+        app.chart_panel.load([du_mod, phy_mod], output_dir=tmp_path)
+        root.update()
+        panel = app.chart_panel
+        assert bool(panel.du_bar.winfo_manager()) is True
+        assert len(panel.combo["values"]) == 3
+        assert panel.count_label.cget("text") == "1 / 3"
+        assert panel.current_path == du_mod.chart_paths[0]
+
+        # 下拉切换至第 2 个终端并等待按需渲染完成
+        panel.combo.current(1)
+        panel.on_select_label()
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            root.update()
+            if panel.current_path != du_mod.chart_paths[0] and panel.count_label.cget("text") == "2 / 3":
+                break
+            time.sleep(0.02)
+        assert panel.count_label.cget("text") == "2 / 3"
+        assert "du_rnti_17018_seq1.png" in panel.current_path
+        assert Path(panel.current_path).is_file()
+        assert panel.canvas.path == panel.current_path
+        panel.open_chart()
+        assert opened[-1] == panel.current_path
+
+        # 输入 RNTI 过滤并回车切换至第 3 个终端
+        panel.rnti_var.set("17019")
+        panel.on_filter_text()
+        assert len(panel.combo["values"]) == 1 and "17019" in panel.combo["values"][0]
+        panel.on_enter_filter()
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            root.update()
+            if "du_rnti_17019_seq1.png" in (panel.current_path or ""):
+                break
+            time.sleep(0.02)
+        assert "du_rnti_17019_seq1.png" in panel.current_path
+
+        # 切回 PHY 图表：隐藏 DU 终端选择条，预览与外部大图切回 PHY
+        panel.listing.selection_clear(0, "end")
+        panel.listing.selection_set(1)
+        panel.on_list_select()
+        root.update()
+        assert not panel.du_bar.winfo_manager()
+        assert panel.current_path == str(phy_png)
+
+        # 清空槽位：重置图表快览并隐藏选择条
+        app.reset()
+        root.update()
+        assert not panel.du_bar.winfo_manager()
+        assert panel.current_path is None and panel.entries == []
+        assert panel.large.instate(["disabled"])
+    finally:
+        root.destroy()
+
+
+SAMPLE_32UE_15OFF = Path(r"D:\3.0CHANPIN_CESHI\3.2.2\log\AI\32ue_15off")
+
+
+@pytest.mark.skipif(not (SAMPLE_32UE_15OFF / "test.pcap").is_file(), reason="缺少 32ue_15off 真机样本")
+def test_32ue_15off_cohort_imsi_dedup_privacy_and_shared_backfill_cache():
+    """v1.1 批次 4：32ue_15off 端到端 IMSI 维度群体归因、脱敏校验与工作台→解码器共享缓存复用。"""
+    import re
+    import sys
+    from analyzers.du_drop_analyzer import analyze_du_logs
+
+    pcap = SAMPLE_32UE_15OFF / "test.pcap"
+    du_files = sorted(SAMPLE_32UE_15OFF.glob("gnb_du_*.yzb.log"))
+    assert len(du_files) == 9
+
+    sig = signaling_adapter.analyze_signaling_pcap(pcap)
+    du = analyze_du_logs(du_files)
+    assert sig.status == "ok" and du.status == "ok"
+
+    imsi_stats = sig.summary_metrics["imsi_stats"]
+    assert imsi_stats["success_unique"] == 32
+    assert imsi_stats["failed_retry_with_imsi"] == 117
+    assert imsi_stats["failed_retry_unique_imsi"] == 14
+    assert sig.summary_metrics["failure_subtypes"]["MSG4 后未收到 MSG5"] == 107
+
+    pack = build_evidence_pack([sig, du])
+    joint, = [g for g in pack.groups if g.is_joint]
+    cohort = joint.rule_preliminary_findings[0]
+    for token in (
+        "群体汇总", "32 个成功建链唯一终端", "15 个唯一终端异常释放", "22 次释放",
+        "22 次空口异常", "release-due-to-ngran-generated-reason", "MSG4 后未收到 MSG5", "107",
+    ):
+        assert token in cohort, (token, cohort)
+        assert token in pack.prompt_digest, (token, pack.prompt_digest)
+    assert len(pack.prompt_digest) <= 2400
+
+    # 隐私红线：prompt_digest 与群体汇总严禁泄露任何 15 位完整明文 IMSI
+    assert not re.search(r"\b\d{15}\b", pack.prompt_digest), pack.prompt_digest
+    all_raw_imsis = {im for ims in (sig.summary_metrics.get("attempt_identity_by_crnti") or {}).values() for im in ims}
+    assert len(all_raw_imsis) == 32
+    for im in all_raw_imsis:
+        assert im not in pack.prompt_digest
+        assert im not in cohort
+
+    # 共享缓存验证：工作台分析落盘后，解码器侧按相同键可直接读取
+    sys.path.insert(0, str(signaling_adapter.UPSTREAM))
+    try:
+        from project_runtime import DecodeContext, find_tshark
+        from access_analysis import backfill_cache, event_extractor
+        from access_analysis.pdu_unpacker import UNPACKER_VERSION
+        ts = find_tshark()
+        ctx = DecodeContext.create(ts, str(pcap))
+        tver = event_extractor.build_extraction_diagnostics(ts, event_extractor.TSharkCapabilities(ts), [], 0, 0, {}, {}).tshark_version
+        key = backfill_cache.make_backfill_cache_key(
+            pcap, tver, event_extractor.get_tshark_profile_fingerprint(), UNPACKER_VERSION, ctx.decode_rules,
+        )
+        cached = backfill_cache.load_backfill_cache(key)
+        assert cached is not None
+        assert cached["total_attempts"] == 149
+        assert cached["success_count"] == 32
+        assert cached["unique_imsi_count"] == 32
+    finally:
+        sys.path.pop(0)
+
+
+@pytest.mark.skipif(not SAMPLE_32UE_15OFF.is_dir(), reason="缺少 32ue_15off 真机样本")
+def test_du_32ue_15off_all_terminals_dropped_and_online_charts(tmp_path):
+    """v1.1 批次 5：32ue_15off DU 覆盖全部 39 终端（22 掉线 + 17 在线未释放），首诊 1 图、按需双类出图。"""
+    from analyzers.du_drop_analyzer import analyze_du_logs, render_du_release_chart
+
+    files = sorted(SAMPLE_32UE_15OFF.glob("gnb_du_*.yzb.log"))
+    r = analyze_du_logs(files, output_dir=tmp_path)
+    assert r.status == "ok"
+    assert len(r.chart_paths) == 1 and len(list(tmp_path.glob("*.png"))) == 1
+
+    cands = r.summary_metrics.get("plot_candidates") or []
+    dropped = [c for c in cands if c.get("group") == "dropped"]
+    normal = [c for c in cands if c.get("group") == "normal"]
+    assert len(cands) == 39
+    assert len(dropped) == 22
+    assert len(normal) == 17 and all(c.get("kind") == "online" for c in normal)
+    assert any(c["key"] == "17017#online" for c in normal)
+
+    sfile = Path(r.summary_metrics["series_file"])
+    p_drop = render_du_release_chart(sfile, dropped[1]["key"], tmp_path / "du_charts" / f"du_rnti_{dropped[1]['rnti']}_seq{dropped[1]['release_seq']}.png")
+    p_online = render_du_release_chart(sfile, "17017#online", tmp_path / "du_charts" / "du_rnti_17017_online.png")
+    for p in (p_drop, p_online):
+        assert p.is_file() and p.stat().st_size > 0
+        assert p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.skipif(not (SAMPLE_32UE_15OFF / "test.pcap").is_file(), reason="缺少 32ue_15off 真机样本")
+def test_32ue_15off_cohort_top_in_digest_prompt_policy_and_offline_verdict():
+    """v1.1 批次 5：群体汇总置于 prompt_digest 组首、SYSTEM 禁“5个代表样本”口径、离线 verdict 呈现群体规模。"""
+    from ai import prompt_builder
+    from ai.hallucination_guard import verify_diagnosis
+    from ai.qwen_client import diagnose
+    from analyzers.du_drop_analyzer import analyze_du_logs
+
+    assert "群体汇总" in prompt_builder.SYSTEM and "5个代表样本终端" in prompt_builder.SYSTEM
+
+    sig = signaling_adapter.analyze_signaling_pcap(SAMPLE_32UE_15OFF / "test.pcap")
+    du = analyze_du_logs(sorted(SAMPLE_32UE_15OFF.glob("gnb_du_*.yzb.log")))
+    pack = build_evidence_pack([sig, du])
+    joint, = [g for g in pack.groups if g.is_joint]
+    digest_lines = [ln for ln in pack.prompt_digest.splitlines() if ln.strip()]
+    g_idx = next(i for i, ln in enumerate(digest_lines) if ln.startswith(f"{joint.group_id} "))
+    assert digest_lines[g_idx + 1].startswith("初判 [E1][E19] 群体汇总："), digest_lines[:5]
+    first_detail = next(i for i, ln in enumerate(digest_lines) if "[DU/" in ln and "RNTI " in ln)
+    assert g_idx + 1 < first_detail
+
+    diag = diagnose(pack, "mock")
+    guard = verify_diagnosis(pack, diag)
+    assert guard.passed is True
+    assert diag.root_cause_domain == "MAC/DU"
+    for tok in ("32", "15", "22"):
+        assert tok in diag.overall_verdict, (tok, diag.overall_verdict)
+    assert "非仅 5 个终端" not in diag.overall_verdict
+
+
+def test_chart_panel_category_filter_dropped_vs_online(tmp_path):
+    """v1.1 批次 5：真实 Tk ChartPanel 分类下拉（全部/掉线终端/非掉线终端）与在线未释放终端按需出图。"""
+    import time
+    import tkinter as tk
+    from analyzers.du_drop_analyzer import analyze_du_logs
+    from ui.workbench_app import Workbench
+
+    lines = []
+    # 2 个掉线释放终端（低 SINR + 连续 NACK → CRITICAL）
+    for idx, (rnti, cu_id) in enumerate(((17030, 10), (17031, 11))):
+        sec = 10 + idx * 5
+        lines.append(f"[2026-12-22T04:10:{sec - 2:02d}.100] rgSCHLvl1TomCrcInd rnti[{rnti}] sinr[-5] iMcs[2] ucAckNack[0]\n")
+        lines.append(f"[2026-12-22T04:10:{sec - 1:02d}.200] rgSCHLvl1TomCrcInd rnti[{rnti}] sinr[-6] iMcs[2] ucAckNack[0]\n")
+        lines.append(f"[2026-12-22T04:10:{sec - 1:02d}.500] rgSCHLvl1TomCrcInd rnti[{rnti}] sinr[-7] iMcs[1] ucAckNack[0]\n")
+        lines.append(f"[2026-12-22T04:10:{sec:02d}.000] handle_ue_ctx_rel_cmd ueid[{rnti}]\n")
+        lines.append(f"[2026-12-22T04:10:{sec:02d}.010] send_f1ap_ue_rel_req({rnti}:{cu_id})\n")
+    # 2 个在线未释放终端（正常空口，无释放命令）
+    for idx, rnti in enumerate((17017, 17018)):
+        lines.append(f"[2026-12-22T04:10:25.{100 + idx * 50:03d}] rgSCHLvl1TomCrcInd rnti[{rnti}] sinr[26] iMcs[15] ucAckNack[1]\n")
+        lines.append(f"[2026-12-22T04:10:26.{100 + idx * 50:03d}] rgSCHLvl1TomCrcInd rnti[{rnti}] sinr[27] iMcs[16] ucAckNack[1]\n")
+    du_log = tmp_path / "gnb_du_mixed_1.yzb.log"
+    du_log.write_text("".join(lines), encoding="utf-8")
+    du_mod = analyze_du_logs([du_log], output_dir=tmp_path / "charts")
+    cands = du_mod.summary_metrics["plot_candidates"]
+    assert len(cands) == 4
+    assert sum(1 for c in cands if c["group"] == "dropped") == 2
+    assert sum(1 for c in cands if c["group"] == "normal" and c["kind"] == "online") == 2
+
+    root = tk.Tk()
+    root.withdraw()
+    opened = []
+    try:
+        app = Workbench(root)
+        app.chart_panel._on_open = lambda p: opened.append(p)
+        app.chart_panel.load([du_mod], output_dir=tmp_path)
+        root.update()
+        panel = app.chart_panel
+        assert tuple(panel.group_combo["values"]) == ("全部 (4)", "掉线终端 (2)", "非掉线终端 (2)")
+        assert panel.group_var.get() == "全部 (4)"
+        assert panel.count_label.cget("text") == "1 / 4"
+
+        # 切到「掉线终端 (2)」
+        panel.group_var.set("掉线终端 (2)")
+        panel.on_select_group()
+        root.update()
+        assert len(panel.combo["values"]) == 2
+        assert panel.count_label.cget("text") == "1 / 2"
+
+        # 切到「非掉线终端 (2)」并等待按需渲染在线未释放终端 PNG
+        panel.group_var.set("非掉线终端 (2)")
+        panel.on_select_group()
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            root.update()
+            if panel.current_path and "du_rnti_17017_online.png" in panel.current_path:
+                break
+            time.sleep(0.02)
+        assert len(panel.combo["values"]) == 2
+        assert panel.count_label.cget("text") == "1 / 2"
+        assert "du_rnti_17017_online.png" in (panel.current_path or "")
+        assert Path(panel.current_path).is_file()
+        assert Path(panel.current_path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        panel.open_chart()
+        assert opened[-1] == panel.current_path
+    finally:
+        root.destroy()
+
+
+def test_v11_audit_2_future_access_or_cu_mismatch_never_maps_or_fabricates_unaffected():
+    """终审 #2：唯一 RNTI 若接入晚于释放 600s 或 CU UE ID 冲突，归入未映射，严禁虚报已确认未掉线人数。"""
+    from core.schemas import EvidenceItem, ModuleResult, SourceType, compact_evidences_by_category
+    from core.time_align import parse_timestamp
+
+    t0 = "2026-12-22T04:10:00Z"
+    t0_ep = parse_timestamp(t0).timestamp()
+    du_rels, du_evs = [], []
+    for i in range(6):
+        sev = Severity.CRITICAL if i == 0 else Severity.NORMAL
+        rnti = 17050 + i
+        rec = dict(rnti=rnti, release_seq=1, cu_ue_id=5 + i, timestamp_utc=t0, severity=sev,
+                   air=dict(sustained=(i == 0), recovered=False))
+        du_rels.append(rec)
+        du_evs.append(EvidenceItem("", SourceType.DU_DEBUG, sev, "ue_release", t0, None,
+                                   f"RNTI {rnti} 释放", dict(rnti=rnti, cu_ue_id=5 + i, lines=[10 + i]),
+                                   dict(sustained=(i == 0)), scope="single_ue"))
+    du = ModuleResult(SourceType.DU_DEBUG, "du.log", time_start_utc=t0, time_end_utc=t0,
+                      evidences=compact_evidences_by_category(du_evs, 5),
+                      summary_metrics=dict(releases=du_rels))
+    sig = ModuleResult(
+        SourceType.SIGNALING, "s.pcap", time_start_utc=t0, time_end_utc=t0,
+        evidences=[EvidenceItem("", SourceType.SIGNALING, Severity.INFO, "access_summary", t0, None, "信令汇总", {})],
+        summary_metrics=dict(
+            total_attempts=6, success_count=6, failure_total=0, pdu_established=6,
+            imsi_stats=dict(total_unique=6, success_unique=6, failed_only_unique=0,
+                            failed_retry_with_imsi=0, failed_retry_unique_imsi=0),
+            attempt_identity_by_crnti={"17050": ["001010000000201"]},
+            attempt_identity_spans=[("17050", "99", t0_ep + 600.0, "001010000000201")],
+        ),
+    )
+    pack = build_evidence_pack([sig, du])
+    joint, = [g for g in pack.groups if g.is_joint]
+    cohort = joint.rule_preliminary_findings[0]
+    assert "1 个异常释放 RNTI 未映射到明文 IMSI" in cohort
+    assert "1 个唯一终端异常释放" not in cohort
+    assert "其余 5 个未发生异常释放" not in cohort
+
+    # 部分未映射：2 条异常释放中 1 条合法命中、1 条冲突未映射 → 绝不输出“其余 N 个未发生异常释放”
+    du_rels[1]["severity"] = Severity.CRITICAL
+    du_rels[1]["air"]["sustained"] = True
+    sig.summary_metrics["attempt_identity_by_crnti"]["17051"] = ["001010000000202"]
+    sig.summary_metrics["attempt_identity_spans"].append(("17051", "6", t0_ep - 10.0, "001010000000202"))
+    pack2 = build_evidence_pack([sig, du])
+    cohort2 = [g for g in pack2.groups if g.is_joint][0].rule_preliminary_findings[0]
+    assert "按 IMSI 去重对应 1 个唯一终端异常释放，另有 1 个未映射 RNTI" in cohort2
+    assert "其余" not in cohort2
+
+
+def test_v11_audit_3_cohort_respects_untrusted_and_partial_degraded_failure_counts():
+    """终审 #3：失真(untrusted)与局部降级(partial_degraded)场景下，置顶群体汇总严格遵循可信失败口径。"""
+    from core.schemas import EvidenceItem, ModuleResult, SourceType
+
+    t0 = "2026-12-22T04:10:00Z"
+    du = ModuleResult(
+        SourceType.DU_DEBUG, "du.log", time_start_utc=t0, time_end_utc=t0,
+        evidences=[EvidenceItem("", SourceType.DU_DEBUG, Severity.INFO, "scheduling_traffic", t0, None, "调度正常", {})],
+        summary_metrics=dict(releases=[]),
+    )
+    # 1) untrusted / concurrent_packing_detected=True：严禁输出失真的“失败 1”与失败阶段
+    sig_untrusted = ModuleResult(
+        SourceType.SIGNALING, "packed.pcap", time_start_utc=t0, time_end_utc=t0,
+        evidences=[EvidenceItem("", SourceType.SIGNALING, Severity.INFO, "access_summary", t0, None, "并发失真", {})],
+        summary_metrics=dict(
+            total_attempts=7, success_count=6, failure_total=1, pdu_established=6,
+            reliability_status="untrusted", concurrent_packing_detected=True,
+            rrc_setup_req=7, reg_accept=6, pdu_accept=6, deregister_req=0, explicit_reject_count=0,
+            failure_subtypes={"MSG4 后未收到 MSG5": 1},
+            reliable_failure_total=0, reliable_failure_subtypes={},
+        ),
+    )
+    pack_u = build_evidence_pack([sig_untrusted, du])
+    cohort_u = [g for g in pack_u.groups if g.is_joint][0].rule_preliminary_findings[0]
+    assert "并发打包导致帧级失败数失真，已忽略" in cohort_u
+    assert "显式拒绝 0" in cohort_u
+    assert "失败 1" not in cohort_u and "MSG4 后未收到 MSG5" not in cohort_u
+
+    # 2) partial_degraded：仅输出可信失败（1 次显式拒绝），不计入受污染失败（MSG4 后未收到 MSG5）
+    sig_partial = ModuleResult(
+        SourceType.SIGNALING, "partial.pcap", time_start_utc=t0, time_end_utc=t0,
+        evidences=[EvidenceItem("", SourceType.SIGNALING, Severity.WARN, "access_summary", t0, None, "局部降级", {})],
+        summary_metrics=dict(
+            total_attempts=7, success_count=5, failure_total=2, pdu_established=5,
+            reliability_status="partial_degraded", concurrent_packing_detected=False,
+            failure_subtypes={"显式拒绝": 1, "MSG4 后未收到 MSG5": 1},
+            reliable_failure_total=1, reliable_failure_subtypes={"显式拒绝": 1},
+            access_failure_audit=[dict(attempt_id="A007", reason="受局部拆包降级污染")],
+            imsi_stats=dict(total_unique=5, success_unique=5, failed_only_unique=0,
+                            failed_retry_with_imsi=2, failed_retry_unique_imsi=2,
+                            reliable_failed_retry_with_imsi=1, reliable_failed_retry_unique_imsi=1),
+        ),
+    )
+    pack_p = build_evidence_pack([sig_partial, du])
+    cohort_p = [g for g in pack_p.groups if g.is_joint][0].rule_preliminary_findings[0]
+    assert "失败 1" in cohort_p and "显式拒绝 1 次" in cohort_p
+    assert "另有 1 次受局部降级影响已转入审计" in cohort_p
+    assert "失败 2" not in cohort_p and "MSG4 后未收到 MSG5" not in cohort_p
+
+
+def test_v11_audit_4_offline_verdict_no_false_drop_for_access_fail_or_zero_air_anomaly():
+    """终审 #4：无已确认异常掉线证据（0 DU 释放接入超时，或 6 次空口正常释放+无关告警）时，离线总判禁报“存在异常掉线”。"""
+    from ai.qwen_client import diagnose
+    from core.schemas import EvidenceItem, ModuleResult, SourceType, compact_evidences_by_category
+
+    t0 = "2026-12-22T04:10:00Z"
+    # 场景 A：7 次接入（6 成 1 超时）+ DU 调度证据（0 次释放）
+    sig_a = ModuleResult(
+        SourceType.SIGNALING, "s.pcap", time_start_utc=t0, time_end_utc=t0,
+        evidences=[
+            EvidenceItem("", SourceType.SIGNALING, Severity.WARN, "access_summary", t0, None, "信令 7 次接入，1 次超时", {}),
+            EvidenceItem("", SourceType.SIGNALING, Severity.WARN, "access_failure", t0, None, "帧 20 超时失败", {},
+                         dict(failure_category="timeout"), scope="single_ue"),
+        ],
+        summary_metrics=dict(total_attempts=7, success_count=6, failure_total=1, pdu_established=6,
+                             failure_subtypes={"MSG4 后未收到 MSG5": 1}),
+    )
+    du_a = ModuleResult(
+        SourceType.DU_DEBUG, "du.log", time_start_utc=t0, time_end_utc=t0,
+        evidences=[EvidenceItem("", SourceType.DU_DEBUG, Severity.INFO, "scheduling_traffic", t0, None, "BSR 正常", {})],
+        summary_metrics=dict(releases=[]),
+    )
+    diag_a = diagnose(build_evidence_pack([sig_a, du_a]), "mock")
+    assert "存在异常掉线" not in diag_a.overall_verdict
+    assert "7 次接入" in diag_a.overall_verdict
+
+    # 场景 B：6 次空口正常释放 + 1 条无关 WARN 告警 → 绝不同时出现“存在异常掉线”与“0 次空口异常”
+    du_rels = [dict(rnti=17000 + i, release_seq=1, cu_ue_id=i, timestamp_utc=t0,
+                    severity=Severity.NORMAL, air=dict(sustained=False, recovered=False)) for i in range(6)]
+    du_evs = compact_evidences_by_category([
+        EvidenceItem("", SourceType.DU_DEBUG, Severity.NORMAL, "ue_release", t0, None,
+                     f"RNTI {17000 + i} 正常释放", dict(rnti=17000 + i, cu_ue_id=i, lines=[10 + i]), {}, scope="single_ue")
+        for i in range(6)
+    ], 5)
+    du_evs.append(EvidenceItem("", SourceType.DU_DEBUG, Severity.WARN, "log_error_group", t0, None,
+                               "du.c:10 WARN_TAG 出现 5 次", {}, dict(event_tag="WARN_TAG", count=5)))
+    du_b = ModuleResult(SourceType.DU_DEBUG, "du.log", time_start_utc=t0, time_end_utc=t0,
+                        evidences=du_evs, summary_metrics=dict(releases=du_rels))
+    sig_b = ModuleResult(
+        SourceType.SIGNALING, "s.pcap", time_start_utc=t0, time_end_utc=t0,
+        evidences=[EvidenceItem("", SourceType.SIGNALING, Severity.INFO, "access_summary", t0, None, "6 次接入全部成功", {})],
+        summary_metrics=dict(total_attempts=6, success_count=6, failure_total=0, pdu_established=6,
+                             release_causes={"Nas=deregister": 6}),
+    )
+    diag_b = diagnose(build_evidence_pack([sig_b, du_b]), "mock")
+    assert "存在异常掉线" not in diag_b.overall_verdict
+    assert "0 次空口异常" in diag_b.overall_verdict
+
+
+def test_v11_audit_7_chart_panel_clears_stale_image_during_render_and_on_failure(tmp_path, monkeypatch):
+    """终审 #7：切到未缓存 DU 终端后，渲染期间与渲染失败后均清空 current_path、禁用外部大图并阻断打开旧图。"""
+    import threading
+    import time
+    import tkinter as tk
+    from analyzers import du_drop_analyzer as dda
+    from ui.workbench_app import Workbench
+
+    lines = [
+        "[2026-12-22T04:10:08.100] rgSCHLvl1TomCrcInd rnti[17030] sinr[-5] iMcs[2] ucAckNack[0]\n",
+        "[2026-12-22T04:10:09.100] rgSCHLvl1TomCrcInd rnti[17030] sinr[-6] iMcs[2] ucAckNack[0]\n",
+        "[2026-12-22T04:10:10.000] handle_ue_ctx_rel_cmd ueid[17030]\n",
+        "[2026-12-22T04:10:25.100] rgSCHLvl1TomCrcInd rnti[17017] sinr[26] iMcs[15] ucAckNack[1]\n",
+    ]
+    du_log = tmp_path / "gnb_du_stale_1.yzb.log"
+    du_log.write_text("".join(lines), encoding="utf-8")
+    du_mod = dda.analyze_du_logs([du_log], output_dir=tmp_path / "charts")
+
+    gate = threading.Event()
+    def _blocked_fail(*a, **kw):
+        gate.wait(timeout=5.0)
+        raise RuntimeError("simulated render failure")
+    monkeypatch.setattr(dda, "render_du_release_chart", _blocked_fail)
+
+    root = tk.Tk()
+    root.withdraw()
+    opened = []
+    try:
+        app = Workbench(root)
+        app.chart_panel._on_open = lambda p: opened.append(p)
+        app.chart_panel.load([du_mod], output_dir=tmp_path)
+        root.update()
+        panel = app.chart_panel
+        assert panel.current_path == du_mod.chart_paths[0]
+        assert not panel.large.instate(["disabled"])
+
+        # 切换到未缓存的非掉线终端 B → 渲染期间必须立即清空旧图与禁用按钮
+        panel.group_var.set("非掉线终端 (1)")
+        panel.on_select_group()
+        root.update()
+        assert panel.current_path is None
+        assert panel.canvas.path is None
+        assert panel.large.instate(["disabled"])
+        assert "绘图中" in panel.count_label.cget("text")
+        panel.open_chart()
+        assert opened == []
+
+        # 放行并触发渲染失败 → 保持 current_path=None、按钮禁用且绝不打开旧图 A
+        gate.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            root.update()
+            if "绘图失败" in panel.count_label.cget("text"):
+                break
+            time.sleep(0.02)
+        assert "绘图失败" in panel.count_label.cget("text")
+        assert panel.current_path is None
+        assert panel.large.instate(["disabled"])
+        panel.open_chart()
+        assert opened == []
+    finally:
+        gate.set()
+        root.destroy()
+
+
+def test_v11_audit_8_chart_panel_1020x690_no_clipping_across_all_states(tmp_path):
+    """终审 #8：1020x690 最小窗口下图表快览 DU 导航条零裁切，计数/绘图中/绘图失败三态均完整映射可见。"""
+    import tkinter as tk
+    from analyzers.du_drop_analyzer import analyze_du_logs
+    from ui.workbench_app import Workbench
+
+    lines = [
+        "[2026-12-22T04:10:08.100] rgSCHLvl1TomCrcInd rnti[17030] sinr[-5] iMcs[2] ucAckNack[0]\n",
+        "[2026-12-22T04:10:09.100] rgSCHLvl1TomCrcInd rnti[17030] sinr[-6] iMcs[2] ucAckNack[0]\n",
+        "[2026-12-22T04:10:10.000] handle_ue_ctx_rel_cmd ueid[17030]\n",
+        "[2026-12-22T04:10:25.100] rgSCHLvl1TomCrcInd rnti[17017] sinr[26] iMcs[15] ucAckNack[1]\n",
+    ]
+    du_log = tmp_path / "gnb_du_geom_1.yzb.log"
+    du_log.write_text("".join(lines), encoding="utf-8")
+    du_mod = analyze_du_logs([du_log], output_dir=tmp_path / "charts")
+
+    root = tk.Tk()
+    root.geometry("1020x690+40+40")
+    try:
+        app = Workbench(root)
+        app.chart_panel.load([du_mod], output_dir=tmp_path)
+        app.tabs.select(2)
+        root.update_idletasks()
+        root.update()
+        panel = app.chart_panel
+        for txt in ("1 / 2", "2 / 2 · 绘图中…", "2 / 2 · 绘图失败"):
+            panel.count_label.config(text=txt)
+            root.update_idletasks()
+            root.update()
+            for name, w in (("group_combo", panel.group_combo), ("combo", panel.combo),
+                            ("prev_btn", panel.prev_btn), ("next_btn", panel.next_btn),
+                            ("count_label", panel.count_label)):
+                assert w.winfo_ismapped() == 1, (txt, name)
+                assert w.winfo_width() >= w.winfo_reqwidth(), (txt, name, w.winfo_width(), w.winfo_reqwidth())
+    finally:
+        root.destroy()
+
+
+@pytest.mark.parametrize("abn_cnt", [0, 9, 10, 11, 20])
+def test_v11_audit_4_round_ten_air_anomaly_counts_offline_verdict(abn_cnt):
+    """二次复核：0/9/10/11/20 次 DU 持续空口异常释放下，离线总判不得因 '10/20 次空口异常' 命中 '0 次空口异常' 子串误判。"""
+    from ai.qwen_client import diagnose
+    from core.schemas import EvidenceItem, ModuleResult, SourceType, compact_evidences_by_category
+
+    t0 = "2026-12-22T04:20:00Z"
+    total_rels = max(6, abn_cnt)
+    du_rels = [
+        dict(
+            rnti=17000 + i,
+            release_seq=1,
+            cu_ue_id=i,
+            timestamp_utc=t0,
+            severity=Severity.CRITICAL if i < abn_cnt else Severity.NORMAL,
+            air=dict(sustained=(i < abn_cnt), recovered=False),
+        )
+        for i in range(total_rels)
+    ]
+    raw_evs = [
+        EvidenceItem(
+            "", SourceType.DU_DEBUG,
+            Severity.CRITICAL if i < abn_cnt else Severity.NORMAL,
+            "ue_release", t0, None,
+            f"RNTI {17000 + i} {'持续空口异常掉线' if i < abn_cnt else '正常释放'}",
+            dict(rnti=17000 + i, cu_ue_id=i, lines=[10 + i]),
+            dict(sustained=(i < abn_cnt)),
+            scope="single_ue",
+        )
+        for i in range(total_rels)
+    ]
+    du_evs = compact_evidences_by_category(raw_evs, 5)
+    if abn_cnt == 0:
+        du_evs.append(
+            EvidenceItem("", SourceType.DU_DEBUG, Severity.WARN, "log_error_group", t0, None,
+                         "du.c:10 WARN_TAG 出现 5 次", {}, dict(event_tag="WARN_TAG", count=5))
+        )
+    du = ModuleResult(SourceType.DU_DEBUG, "du.log", time_start_utc=t0, time_end_utc=t0,
+                      evidences=du_evs, summary_metrics=dict(releases=du_rels))
+    diag = diagnose(build_evidence_pack([du]), "mock")
+    if abn_cnt == 0:
+        assert "存在异常掉线" not in diag.overall_verdict
+        assert "0 次空口异常" in diag.overall_verdict
+    else:
+        assert diag.root_cause_domain == "MAC/DU"
+        assert diag.overall_verdict.startswith("存在异常掉线")
+        assert f"{abn_cnt} 次空口异常" in diag.overall_verdict
 
 

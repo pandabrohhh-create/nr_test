@@ -55,10 +55,12 @@ def test_source_size_limit():
     oversized = {}
     for path in SOURCES:
         rel = path.relative_to(ROOT)
-        if rel.parts[0] == "tests":
+        # tools/ 存放内置原脚本与 cpcs_cdl 子项目，豁免工作台单文件行数上限（密钥扫描仍覆盖）。
+        if rel.parts[0] in ("tests", "tools"):
             continue
         count = len(path.read_text(encoding="utf-8-sig").splitlines())
-        limits = {"ui/workbench_app.py": 450, "ui/standalone_tools.py": 180, "ui/phy_tool_window.py": 220}
+        limits = {"ui/workbench_app.py": 450, "ui/standalone_tools.py": 180,
+                  "ui/phy_tool_window.py": 220, "ui/chart_panel.py": 210}
         if count > limits.get(rel.as_posix(), 500):
             oversized[str(rel)] = count
     assert not oversized, oversized
@@ -71,6 +73,7 @@ from unittest.mock import patch
 with patch.object(tk.Tk, '__init__') as init, patch.object(tk, 'mainloop') as loop, \
      patch.object(socket, 'create_connection') as connect, patch.object(socket.socket, 'connect') as dial, \
      patch.object(socket, 'getaddrinfo') as dns, patch.object(subprocess, 'Popen') as popen:
+    import ui.chart_panel
     import ui.phy_tool_window
     import ui.standalone_tools
     import ui.workbench_app
