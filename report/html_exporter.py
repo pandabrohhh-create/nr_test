@@ -15,59 +15,66 @@ LEVELS = {"CRITICAL": "严重", "WARN": "警告", "INFO": "提示", "NORMAL": "�
 DOMAINS = {"Normal/Expected": "预期行为", "Insufficient_Evidence": "证据不足", "Transport/UPF": "传输与用户面"}
 CITATION = re.compile(r"\[(E\d+)\]")
 CSS = """
-*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#192e46;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}
-main{max-width:1480px;margin:auto;padding:20px clamp(14px,3vw,50px) 52px;overflow-wrap:anywhere}
-h1,h2,h3,p,figure{margin:0}h1{font-size:23px;letter-spacing:-.5px}h2{font-size:18px}h3{font-size:14px;margin:17px 0 7px}
+*{box-sizing:border-box}
+body{margin:0;background:#F7F9F9;color:#0F1419;font:14.5px/1.55 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}
+main{max-width:1440px;margin:auto;padding:22px clamp(14px,3vw,48px) 56px;overflow-wrap:anywhere}
+h1,h2,h3,p,figure{margin:0}h1{font-size:22px;font-weight:800;letter-spacing:-.4px}h2{font-size:17.5px;font-weight:800}h3{font-size:14.5px;font-weight:700;margin:18px 0 8px}
 header,.bar,.meta,.filters,.chips,.cap,.shield{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-header,.bar,.cap{justify-content:space-between}header{margin-bottom:16px}.meta{color:#53667d;gap:16px;font-size:13px}
-.meta b{font:700 14px monospace;border-radius:9px;background:#183456;color:white;padding:9px 11px;letter-spacing:1px}
-.shield{font:700 14px monospace;padding:8px 14px;gap:7px;border-radius:20px}
-.NORMAL{background:#dff6ed;color:#036047}.INFO{background:#e4efff;color:#1957a6}
-.WARN{background:#fff0db;color:#924305}.CRITICAL{background:#ffe6e9;color:#b21c38}
-.badge,.ref{display:inline-block;font:700 12px/1.65 Consolas,monospace;padding:1px 7px;border-radius:5px}
-.alert{margin:10px 0;padding:12px 18px;border-left:4px solid #d8384c}
-.kpis,.plots{display:grid;gap:16px}.kpis{grid-template-columns:repeat(4,1fr);margin-bottom:16px}
-.kpi,.card,figure{background:#fff;border:1px solid #dee5ef;border-radius:13px;box-shadow:0 3px 9px #173a6505}
-.kpi{padding:13px 18px;border-left:4px solid var(--accent);color:#516781;font-size:13px}
-.value{color:#132f50;font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.35;margin-top:4px}
-small,.muted,time{font-size:13px;color:#556981;font-weight:400}.value small{margin-left:6px}
-.red{color:#c12943}.amber{color:#a34c00}.green{color:#007359}
-.card{padding:20px 22px;min-width:0}.section{margin:24px 0 11px}.num{font:700 14px monospace;color:#2562c3;margin-right:9px}
-.verdict{border-radius:8px;background:#eef4ff;color:#153d71;padding:12px 15px;margin-top:13px;font-size:15px;font-weight:600}
-.issues{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-.issue{border-left:3px solid #d98924;background:#fff9f0;border-radius:6px;padding:7px 10px}
-.card>.issue+.issue{margin-top:5px}
-.urgent{background:#fff5f5;border-color:#dc495d}.excluded{background:#effaf6;border-color:#199870}
-.neutral{background:#f2f6fc;border-color:#6587b2}.issue .ref{margin-right:4px}
-.follow{margin-top:12px;border-radius:9px;background:#f1f6ff;padding:10px 13px}
-.follow .bar{color:#164b93}.follow p{margin-top:6px;font-size:13px}.follow .badge{margin-right:6px}
-.ref{color:#1556b1;background:#e4efff;text-decoration:none;white-space:nowrap}
-.basis,details small{display:block;color:#64748b;margin-top:5px;font-size:12px;white-space:pre-line}
-.basis .ref{padding:0;background:none;color:#64748b;text-decoration:underline}
-.ref:hover,.ref:focus{color:white;background:#1e59b8}ul{margin:5px 0;padding-left:20px}li+li{margin-top:5px}
-button{border:1px solid #d7e0ed;color:#39516d;background:#fff;cursor:pointer;font:inherit;border-radius:7px;padding:6px 11px}
-button:hover{background:#eef5ff}button[aria-pressed=true]{background:#1857b3;border-color:#1857b3;color:white}
-.plots{grid-template-columns:repeat(2,minmax(0,1fr))}figure{overflow:hidden}.cap{padding:13px 18px;font-weight:650;border-bottom:1px solid #edf1f7}
-.plots figure:only-child,.issues .issue:only-child{grid-column:1/-1}
-.plots figure:only-child img{height:auto;max-height:580px}
-.zoom{display:block;width:100%;padding:5px;border:none;cursor:zoom-in}.zoom img{width:100%;height:clamp(225px,22vw,335px);object-fit:contain;display:block}
-dialog{max-width:96vw;border:0;padding:0;border-radius:12px;color:inherit}dialog::backdrop{background:#0f213ccd}
-dialog img{display:block;max-height:81vh;max-width:94vw;object-fit:contain}dialog button{font-size:18px;padding:0 9px}
-.group{padding:11px 15px;border-left:3px solid #8294aa;background:#f7f9fc;border-radius:6px}
-.joint{border-color:#2d67c3;background:#f0f6ff}.group+.group{margin-top:10px}.group p,details{margin-top:6px}
-summary{cursor:pointer}.filters{gap:6px;margin:12px 0}.filters button{font-size:13px}.table{overflow:auto}
-table{width:100%;min-width:960px;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:13px}
-th,td{padding:11px 7px;border-bottom:1px solid #e4eaf1}th{background:#f3f6fb;color:#48607d}
-th:nth-child(1){width:5%}th:nth-child(2){width:9%}th:nth-child(3){width:9%}th:nth-child(4){width:12%}th:last-child{width:35%}
-td time{font:12px Consolas,monospace;white-space:nowrap}tr:hover{background:#f7fbff}
-.chips{flex-wrap:nowrap;gap:4px;overflow-x:auto;scrollbar-width:thin}
-.chips span{border-radius:10px;background:#edf2f8;color:#38516b;font:12px/1.8 Consolas,monospace;white-space:nowrap;padding:0 7px}
+header,.bar,.cap{justify-content:space-between}header{margin-bottom:18px;padding:14px 18px;background:#FFFFFF;border:1px solid #E6EBEE;border-radius:18px}
+.meta{color:#536471;gap:14px;font-size:13px}
+.meta b{font:800 13.5px/1 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;border-radius:12px;background:#1D9BF0;color:#FFFFFF;padding:10px 12px;letter-spacing:.4px}
+.shield{font:700 13.5px "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;padding:7px 15px;gap:7px;border-radius:999px;border:1px solid transparent}
+.NORMAL{background:rgba(0,186,124,.12);color:#00754F;border-color:rgba(0,186,124,.24)}
+.INFO{background:rgba(29,155,240,.10);color:#1A8CD8;border-color:rgba(29,155,240,.22)}
+.WARN{background:rgba(245,166,35,.14);color:#9A6206;border-color:rgba(245,166,35,.28)}
+.CRITICAL{background:rgba(249,24,128,.10);color:#C4006B;border-color:rgba(249,24,128,.24)}
+.badge,.ref{display:inline-flex;align-items:center;font:600 12px/1.6 Consolas,"Microsoft YaHei UI",monospace;font-variant-numeric:tabular-nums;padding:1px 10px;border-radius:999px;border:1px solid transparent}
+.alert{margin:12px 0;padding:14px 18px;border-radius:16px;border:1px solid rgba(249,24,128,.28);border-left:4px solid #F91880}
+.kpis,.plots{display:grid;gap:14px}.kpis{grid-template-columns:repeat(4,1fr);margin-bottom:16px}
+.kpi,.card,figure{background:#FFFFFF;border:1px solid #E6EBEE;border-radius:18px}
+.kpi{padding:14px 18px;border-left:4px solid var(--accent);color:#536471;font-size:13px}
+.value{color:#0F1419;font-size:24px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.3;margin-top:5px}
+small,.muted,time{font-size:12.5px;color:#536471;font-weight:400;font-variant-numeric:tabular-nums}.value small{margin-left:6px;color:#8B98A5}
+.red{color:#C4006B}.amber{color:#9A6206}.green{color:#00754F}
+.card{padding:20px 22px;min-width:0}.section{margin:24px 0 11px}.num{font:800 13px Consolas,monospace;font-variant-numeric:tabular-nums;color:#1D9BF0;background:rgba(29,155,240,.10);padding:2px 9px;border-radius:999px;margin-right:8px}
+.verdict{border-radius:16px;background:linear-gradient(180deg,#F4FAFF,#FFFFFF 60%);border:1px solid rgba(29,155,240,.22);color:#0F1419;padding:14px 18px;margin-top:13px;font-size:15px;font-weight:600}
+.issues{display:flex;flex-direction:column;gap:8px}
+.issue{border:1px solid rgba(245,166,35,.26);border-left:4px solid #F5A623;background:rgba(245,166,35,.07);border-radius:14px;padding:10px 14px}
+.card>.issue+.issue{margin-top:8px}
+.urgent{background:rgba(249,24,128,.06);border-color:rgba(249,24,128,.22);border-left-color:#F91880}
+.excluded{background:rgba(0,186,124,.07);border-color:rgba(0,186,124,.22);border-left-color:#00BA7C}
+.neutral{background:#F7F9F9;border-color:#E6EBEE;border-left-color:#8B98A5}
+.issue .ref{margin-right:4px}
+.follow{margin-top:14px;border-radius:16px;background:#F7F9F9;border:1px solid #E6EBEE;padding:12px 16px}
+.follow .bar{color:#0F1419}.follow p{margin-top:8px;font-size:13px;color:#0F1419}.follow .badge{margin-right:6px}
+.ref{color:#1A8CD8;background:rgba(29,155,240,.10);border-color:rgba(29,155,240,.22);text-decoration:none;white-space:nowrap}
+.basis,details small{display:block;color:#536471;margin-top:6px;font-size:12px;white-space:pre-line}
+.basis .ref{padding:1px 8px;margin:2px 4px 0 0;background:rgba(29,155,240,.10);color:#1A8CD8;text-decoration:none}
+.ref:hover,.ref:focus{color:#FFFFFF;background:#1D9BF0;border-color:#1D9BF0}ul{margin:6px 0;padding-left:20px}li+li{margin-top:6px}
+button{border:1px solid #E6EBEE;color:#0F1419;background:#FFFFFF;cursor:pointer;font:600 13px/1.3 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;border-radius:999px;padding:7px 14px;transition:background .15s,border-color .15s,color .15s}
+button:hover{background:#F0F3F4;border-color:#D6DFE5}button[aria-pressed=true]{background:#1D9BF0;border-color:#1D9BF0;color:#FFFFFF}
+.plots{grid-template-columns:repeat(2,minmax(0,1fr))}figure{overflow:hidden}.cap{padding:13px 18px;font-weight:700;border-bottom:1px solid #EFF3F4;background:#FFFFFF}
+.plots figure:only-child{grid-column:1/-1}.plots figure:only-child img{height:auto;max-height:580px}
+.zoom{display:block;width:100%;padding:6px;border:none;border-radius:0;background:#FFFFFF;cursor:zoom-in}.zoom:hover{background:#F7F9F9}.zoom img{width:100%;height:clamp(225px,22vw,335px);object-fit:contain;display:block}
+dialog{max-width:96vw;border:1px solid #E6EBEE;padding:0;border-radius:20px;background:#FFFFFF;color:inherit;overflow:hidden;box-shadow:0 20px 56px rgba(15,20,25,.22)}
+dialog::backdrop{background:rgba(15,20,25,.70)}
+dialog img{display:block;max-height:82vh;max-width:94vw;object-fit:contain;background:#F7F9F9;padding:8px}
+dialog button{font-size:18px;line-height:1;padding:5px 11px}
+.group{padding:12px 16px;border:1px solid #E6EBEE;border-left:4px solid #8B98A5;background:#F7F9F9;border-radius:14px}
+.joint{border-color:rgba(29,155,240,.24);border-left-color:#1D9BF0;background:rgba(29,155,240,.05)}.group+.group{margin-top:10px}.group p,details{margin-top:6px}
+summary{cursor:pointer;font-weight:600;color:#1A8CD8}.filters{gap:7px;margin:12px 0}.filters button{font-size:12.5px}.table{overflow:auto;border:1px solid #E6EBEE;border-radius:14px}
+table{width:100%;min-width:960px;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:13px;background:#FFFFFF}
+th,td{padding:10px 8px;border-bottom:1px solid #EFF3F4}th{background:#F7F9F9;color:#536471;font-weight:700}
+th:nth-child(1){width:5.5%}th:nth-child(2){width:9.5%}th:nth-child(3){width:8.5%}th:nth-child(4){width:12%}th:last-child{width:35%}
+td:first-child{font-variant-numeric:tabular-nums}td time{font:12px Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}tr:hover{background:#F7F9F9}
+.chips{flex-wrap:nowrap;gap:5px;overflow-x:auto;scrollbar-width:thin}
+.chips span{border-radius:999px;background:#F7F9F9;border:1px solid #E6EBEE;color:#536471;font:12px/1.75 Consolas,"Microsoft YaHei UI",monospace;font-variant-numeric:tabular-nums;white-space:nowrap;padding:0 9px}
 .chips .file{min-width:70px;max-width:145px;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
-.flash{animation:focusRow 2.2s ease-out}@keyframes focusRow{0%,45%{background:#ffe59d}100%{background:transparent}}
-@media(max-width:1000px){.kpis{grid-template-columns:1fr 1fr}.card{padding:15px}}
-@media(max-width:740px){.plots,.issues{grid-template-columns:1fr}.meta{gap:8px}.kpis{gap:8px}.value{font-size:19px}.kpi{padding:10px}.zoom img{height:auto}}
+.flash{animation:focusRow 2.2s ease-out}@keyframes focusRow{0%,45%{background:rgba(245,166,35,.26)}100%{background:transparent}}
+@media(max-width:1000px){.kpis{grid-template-columns:1fr 1fr}.card{padding:16px}}
+@media(max-width:740px){.plots{grid-template-columns:1fr}.meta{gap:8px}.kpis{gap:8px}.value{font-size:20px}.kpi{padding:12px}.zoom img{height:auto}}
 @media print{button:not(.zoom),dialog{display:none}.table{overflow:visible}table{min-width:0;font-size:10px}
-figure,tr,.issue{break-inside:avoid}body{print-color-adjust:exact}}
+figure,tr,.issue{break-inside:avoid}body{background:#FFFFFF;print-color-adjust:exact}}
 """
 
 SCRIPT = """
@@ -123,7 +130,7 @@ def _guard(guard):
     if guard.passed:
         return ""
     messages = []
-    for label, items in (("无效证据编号", guard.invalid_evidence_ids), ("幽灵锚点", guard.ghost_refs),
+    for label, items in (("无效证据编号", guard.invalid_evidence_ids), ("幽灵参考点", guard.ghost_refs),
                          ("校验警告", guard.warnings)):
         if items:
             messages.append(label + " · " + "、".join(items))
@@ -342,11 +349,11 @@ def export_html_report(pack: EvidencePack, diagnosis: DiagnosisResult, guard: Gu
 <path d="{mark}" fill="none" stroke="white" stroke-width="2"/></svg>{status}</div></header>
 {_guard(guard)}
 <div class="kpis">
-<div class="kpi" style="--accent:#286aca">优先排查方向<div class="value">{_esc(DOMAINS.get(d.root_cause_domain, d.root_cause_domain))}</div></div>
-<div class="kpi" style="--accent:#d44a56">异常告警数<div class="value">
+<div class="kpi" style="--accent:#1D9BF0">优先排查方向<div class="value">{_esc(DOMAINS.get(d.root_cause_domain, d.root_cause_domain))}</div></div>
+<div class="kpi" style="--accent:#F91880">异常告警数<div class="value">
 <span class="red">{counts[Severity.CRITICAL]}</span><small>严重</small>　<span class="amber">{counts[Severity.WARN]}</span><small>警告</small></div></div>
-<div class="kpi" style="--accent:#08946e">已忽略的收尾报错<div class="value green">{noise}<small>条 · 释放后</small></div></div>
-<div class="kpi" style="--accent:#7262c5">跨时段分组<div class="value">{joint}<small>联合</small>　{len(pack.groups)-joint}<small>单独分析</small></div></div>
+<div class="kpi" style="--accent:#00BA7C">已忽略的收尾报错<div class="value green">{noise}<small>条 · 释放后</small></div></div>
+<div class="kpi" style="--accent:#7856FF">跨时段分组<div class="value">{joint}<small>联合</small>　{len(pack.groups)-joint}<small>单独分析</small></div></div>
 </div>
 <section class="card"><div class="bar"><h2>诊断结论</h2><small>置信度 {_esc(d.confidence)}</small></div>
 <p class="verdict">{_esc(verdict_text(d))}{_basis(CITATION.findall(d.overall_verdict))}</p>{_followups(pack)}{_conclusions(d,evidence)}
@@ -361,7 +368,7 @@ def export_html_report(pack: EvidencePack, diagnosis: DiagnosisResult, guard: Gu
 <small id="visible" aria-live="polite"></small></div>
 <div class="filters"><button data-filter="alerts" aria-pressed="true">仅看异常（严重 / 警告）</button>
 <button data-filter="all">全部证据 ({len(items)})</button>{filters}</div>
-<div class="table"><table><thead><tr><th>编号</th><th>数据源</th><th>严重度</th><th>时间</th><th>事实摘要</th><th>溯源锚点</th></tr></thead>
+<div class="table"><table><thead><tr><th>编号</th><th>数据源</th><th>严重度</th><th>时间</th><th>事实摘要</th><th>溯源参考点</th></tr></thead>
 <tbody>{''.join(_row(e, day) for e in items)}</tbody></table></div></section>
 </main><script>{SCRIPT}</script></body></html>"""
     path = Path(output_path)

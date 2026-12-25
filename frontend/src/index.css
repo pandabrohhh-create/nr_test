@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --bg-canvas: #ffffff;
+    --bg-subtle: #f7f9f9;
+    --bg-hover: #f0f3f4;
+    --border-line: #e6ebee;
+    --border-sub: #eff3f4;
+    --ink-primary: #0f1419;
+    --ink-secondary: #536471;
+    --ink-muted: #8b98a5;
+    --brand-blue: #1d9bf0;
+    --brand-blue-deep: #1a8cd8;
+    --brand-blue-soft: rgba(29, 155, 240, 0.1);
+    --sem-green: #00ba7c;
+    --sem-green-deep: #00754f;
+    --sem-green-soft: rgba(0, 186, 124, 0.12);
+    --sem-amber: #f5a623;
+    --sem-amber-deep: #9a6206;
+    --sem-amber-soft: rgba(245, 166, 35, 0.14);
+    --sem-rose: #f91880;
+    --sem-rose-deep: #c4006b;
+    --sem-rose-soft: rgba(249, 24, 128, 0.1);
+    --sem-purple: #7856ff;
+    --sem-purple-deep: #3d2f7a;
+    --sem-purple-soft: rgba(120, 86, 255, 0.1);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 14.5px;
+    line-height: 1.55;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-code {
+  font-family: Consolas, "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.spring-press {
+  transition-property: transform, background-color, border-color, color, box-shadow;
+  transition-duration: 240ms;
+  transition-timing-function: cubic-bezier(0.3, 1.45, 0.4, 1);
+}
+
+.spring-switch-thumb {
+  transition-property: transform, width;
+  transition-duration: 300ms;
+  transition-timing-function: cubic-bezier(0.3, 1.45, 0.4, 1);
+}
+
+.verdict-card-surface {
+  background: linear-gradient(180deg, #f4faff 0%, #ffffff 48%);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d7e0e5;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #b6c3cb;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

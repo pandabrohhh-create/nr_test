@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 HEADLESS = ("core", "analyzers", "ai", "report")
 SOURCES = [p for p in ROOT.rglob("*.py")
-           if not any(s.startswith(".") or s in {"outputs", "venv", "__pycache__"}
+           if not any(s.startswith(".") or s in {"outputs", "venv", "__pycache__", "node_modules"}
                       for s in p.relative_to(ROOT).parts[:-1])]
 
 
