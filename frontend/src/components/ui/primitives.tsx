@@ -1,4 +1,4 @@
-import { type ButtonHTMLAttributes, type ReactNode, useEffect, useState } from "react";
+import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useState } from "react";
 import { motion } from "motion/react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
@@ -209,9 +209,13 @@ export function Switch({
   hint?: string;
 }) {
   const [pressed, setPressed] = useState(false);
+  const labelId = useId();
+  const toggle = () => {
+    if (!disabled) onChange(!checked);
+  };
 
   return (
-    <label
+    <div
       className={cn(
         "inline-flex items-center gap-2.5 select-none",
         disabled ? "opacity-60 cursor-not-allowed" : "cursor-pointer",
@@ -221,14 +225,16 @@ export function Switch({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-labelledby={labelId}
         disabled={disabled}
         onPointerDown={() => !disabled && setPressed(true)}
         onPointerUp={() => setPressed(false)}
         onPointerLeave={() => setPressed(false)}
-        onClick={() => !disabled && onChange(!checked)}
+        onClick={toggle}
         className={cn(
           "relative inline-flex h-[30px] w-[50px] shrink-0 items-center rounded-full p-[3px] transition-colors duration-200",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D9BF0]/35",
+          disabled ? "cursor-not-allowed" : "cursor-pointer",
           checked ? "bg-[#1D9BF0]" : "bg-[#E6EBEE]",
         )}
       >
@@ -240,9 +246,19 @@ export function Switch({
           )}
         />
       </button>
-      <span className="text-[13.5px] font-medium text-[#0F1419] whitespace-nowrap">{label}</span>
-      {hint && <span className="text-[12px] text-[#536471] whitespace-nowrap">{hint}</span>}
-    </label>
+      <span
+        id={labelId}
+        onClick={toggle}
+        className="text-[13.5px] font-medium text-[#0F1419] whitespace-nowrap"
+      >
+        {label}
+      </span>
+      {hint && (
+        <span onClick={toggle} className="text-[12px] text-[#536471] whitespace-nowrap">
+          {hint}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -312,7 +328,7 @@ export function EmptyState({
         className,
       )}
     >
-      <div className="mb-3 h-12 w-12 rounded-full bg-white border border-[#E6EBEE] flex items-center justify-center text-[#8B98A5]">
+      <div className="mb-3 h-12 w-12 rounded-full bg-white border border-[#E6EBEE] flex items-center justify-center text-[#64748B]">
         {icon}
       </div>
       <div className="text-[15px] font-bold text-[#0F1419]">{title}</div>

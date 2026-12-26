@@ -16,8 +16,10 @@ from . import dialog_helper
 from .serializer import (
     build_result_payload,
     classify_cu_paths,
+    contains_secret,
     is_masked_key,
     mask_api_key,
+    scrub_secret,
 )
 from .state import AppState
 from .tools_runner import ToolBusyError
@@ -53,7 +55,7 @@ def _png_response(path: Path) -> RouteResponse:
         status=200,
         body=data,
         content_type="image/png",
-        headers={"Cache-Control": "private, max-age=60"},
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
 
@@ -77,7 +79,7 @@ def handle_session(state: AppState) -> RouteResponse:
 def handle_dialog_pick(state: AppState, body: dict[str, Any]) -> RouteResponse:
     mode = body.get("mode")
     if mode not in dialog_helper.VALID_MODES:
-        return _err(400, "mode 必须为 dir / file / files / save_png")
+        return _err(400, "mode 必须为 dir / file / files / save_png / save_csv")
     req = {
         "mode": mode,
         "title": body.get("title") or "",
@@ -147,10 +149,13 @@ def handle_diagnose(state: AppState, body: dict[str, Any]) -> RouteResponse:
     if not any(slots.values()):
         return _err(400, "请至少选择一类 5G 日志文件")
 
+    cfg = qwen_client.load_config({"model": model, "base_url": base_url})
+    secret = str(cfg.get("api_key") or "").strip()
     if mode == "api":
-        cfg = qwen_client.load_config({"model": model, "base_url": base_url})
-        if not cfg.get("api_key"):
+        if not secret:
             return _err(400, "请先在 AI 接口设置中保存有效密钥")
+        if contains_secret(base_url, secret) or contains_secret(model, secret) or contains_secret(cfg.get("base_url"), secret) or contains_secret(cfg.get("model"), secret):
+            return _err(400, "接口地址或模型 ID 不能包含密钥，请核对配置")
         if not str(cfg.get("base_url") or "").startswith("https://"):
             return _err(400, "AI 接口地址必须以 https:// 开头")
         if not str(cfg.get("model") or "").strip():
@@ -159,24 +164,26 @@ def handle_diagnose(state: AppState, body: dict[str, Any]) -> RouteResponse:
     task_id = state.try_start_diagnosis(mode)
     if task_id is None:
         return _err(409, "已有诊断任务正在运行中，请等待完成后重试")
+    state.set_diag_inputs([p for items in slots.values() for p in items])
 
     started = time.perf_counter()
     state.sse.publish("task_started", {
         "task_id": task_id,
         "mode": mode,
         "pct": 0,
-        "steps": state.get_pipeline_steps(),
+        "steps": scrub_secret(state.get_pipeline_steps(), secret),
     })
 
     def worker() -> None:
         def on_progress(event: dict[str, Any]) -> None:
-            snap = state.update_diagnosis_progress(event)
+            safe_ev = scrub_secret(event, secret)
+            snap = state.update_diagnosis_progress(safe_ev)
             state.sse.publish("task_progress", {
                 "task_id": task_id,
                 "pct": snap["pct"],
-                "message": snap["message"],
+                "message": scrub_secret(snap["message"], secret),
                 "step_index": snap["step_index"],
-                "steps": snap["steps"],
+                "steps": scrub_secret(snap["steps"], secret),
             })
 
         try:
@@ -198,8 +205,9 @@ def handle_diagnose(state: AppState, body: dict[str, Any]) -> RouteResponse:
             state.clear_charts("diag")
             payload, du_runtime = build_result_payload(
                 pack, diagnosis, guard, output, elapsed, state.register_chart,
-                pipeline_steps=state.get_pipeline_steps(),
+                pipeline_steps=scrub_secret(state.get_pipeline_steps(), secret),
             )
+            payload = scrub_secret(payload, secret)
             state.finish_diagnosis(output, payload, du_runtime, elapsed)
             state.sse.publish("task_completed", {
                 "task_id": task_id,
@@ -211,7 +219,7 @@ def handle_diagnose(state: AppState, body: dict[str, Any]) -> RouteResponse:
                 "steps": payload["pipeline_steps"],
             })
         except AIError as exc:
-            msg = str(exc)
+            msg = scrub_secret(str(exc), secret)
             state.fail_diagnosis(msg)
             state.sse.publish("task_failed", {"task_id": task_id, "error": msg})
         except OSError:
@@ -404,10 +412,10 @@ def handle_open_local(state: AppState, body: dict[str, Any]) -> RouteResponse:
 
 def handle_get_settings(_state: AppState) -> RouteResponse:
     cfg = qwen_client.load_config()
-    key = cfg.get("api_key") or ""
+    key = str(cfg.get("api_key") or "").strip()
     return _json(200, {
-        "base_url": str(cfg.get("base_url") or ""),
-        "model": str(cfg.get("model") or ""),
+        "base_url": scrub_secret(str(cfg.get("base_url") or ""), key),
+        "model": scrub_secret(str(cfg.get("model") or ""), key),
         "api_key_set": bool(key),
         "api_key_masked": mask_api_key(key),
     })
@@ -420,8 +428,12 @@ def handle_post_settings(_state: AppState, body: dict[str, Any]) -> RouteRespons
         return _err(400, "请填写以 https:// 开头的接口地址和非空模型 ID")
 
     before = qwen_client.load_config()
+    before_key = str(before.get("api_key") or "").strip()
     raw_key = str(body.get("api_key") or "").strip()
-    key_submitted = bool(raw_key) and not is_masked_key(raw_key, before.get("api_key"))
+    key_submitted = bool(raw_key) and not is_masked_key(raw_key, before_key)
+    check_new = raw_key if key_submitted else ""
+    if contains_secret(base_url, before_key, check_new) or contains_secret(model, before_key, check_new):
+        return _err(400, "接口地址或模型 ID 不能包含密钥，请核对是否误粘贴")
 
     path = qwen_client.CONFIG_DIR / "settings.local.json"
     try:
@@ -452,14 +464,14 @@ def handle_post_settings(_state: AppState, body: dict[str, Any]) -> RouteRespons
         overridden.append("base_url")
     if str(effective.get("model") or "") != model:
         overridden.append("model")
-    eff_key = str(effective.get("api_key") or "")
-    saved_key = str(llm.get("api_key") or "")
+    eff_key = str(effective.get("api_key") or "").strip()
+    saved_key = str(llm.get("api_key") or "").strip()
     if (key_submitted and eff_key != raw_key) or (not key_submitted and eff_key != saved_key):
         overridden.append("api_key")
 
     return _json(200, {
-        "base_url": str(effective.get("base_url") or ""),
-        "model": str(effective.get("model") or ""),
+        "base_url": scrub_secret(str(effective.get("base_url") or ""), eff_key),
+        "model": scrub_secret(str(effective.get("model") or ""), eff_key),
         "api_key_set": bool(eff_key),
         "api_key_masked": mask_api_key(eff_key),
         "overridden": overridden,

@@ -107,7 +107,7 @@ export interface SessionSnapshot {
   };
 }
 
-export type DialogMode = "dir" | "file" | "files" | "save_png";
+export type DialogMode = "dir" | "file" | "files" | "save_png" | "save_csv";
 
 export interface DialogPickRequest {
   mode: DialogMode;
@@ -372,6 +372,8 @@ export interface SettingsSaveResponse extends SettingsResponse {
 }
 
 export interface DecoderStatus {
+  decode_gen: number;
+  backfill_ver?: number;
   decoding: boolean;
   analyzing: boolean;
   pcap_path: string;
@@ -648,4 +650,40 @@ export interface DecoderProgressState {
   decode_gen: number;
   parsed: number;
   frame: number;
+}
+
+export interface ChatUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  valid_citations: string[];
+  invalid_citations: string[];
+  usage?: ChatUsage;
+  created_at: string;
+}
+
+export interface ChatHistoryResponse {
+  has_diagnosis: boolean;
+  api_key_set: boolean;
+  model: string;
+  messages: ChatMessage[];
+}
+
+export interface ChatAskRequest {
+  question: string;
+  mask_ip?: boolean;
+}
+
+export interface ChatAskResponse {
+  ok: boolean;
+  user_message: ChatMessage;
+  assistant_message: ChatMessage;
+  model: string;
+  usage: ChatUsage;
 }

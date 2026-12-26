@@ -47,6 +47,7 @@ export function EvidenceTab({
 
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastHandledSeqRef = useRef<number>(0);
+  const pendingScrollIdRef = useRef<string | null>(null);
   const evidencesRef = useRef(evidences);
   evidencesRef.current = evidences;
   const notifyRef = useRef(onNotify);
@@ -89,7 +90,7 @@ export function EvidenceTab({
     });
   }, [evidences, levelFilter, sourceFilter, keyword]);
 
-  // 严格一次性消费 jumpTarget.seq，绝不依赖筛选/搜索状态，彻底避免筛选被拉回锁死
+  // 严格一次性消费 jumpTarget.seq，写入 pendingScrollIdRef 待目标行提交到 DOM 后再可靠滚动
   useEffect(() => {
     if (!jumpTarget || jumpTarget.seq === lastHandledSeqRef.current) return;
     lastHandledSeqRef.current = jumpTarget.seq;
@@ -103,10 +104,18 @@ export function EvidenceTab({
     setKeyword("");
     setSelectedId(target.id);
     setExpandedId(target.id);
-    window.requestAnimationFrame(() => {
-      rowRefs.current[target.id]?.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
+    pendingScrollIdRef.current = target.id;
   }, [jumpTarget]);
+
+  // 等待筛选重置后的 DOM 渲染就绪再执行滚动并清空 ref
+  useEffect(() => {
+    const pid = pendingScrollIdRef.current;
+    if (!pid) return;
+    const el = rowRefs.current[pid];
+    if (!el) return;
+    pendingScrollIdRef.current = null;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [filtered, expandedId]);
 
   // 筛选结果变化时同步选中兜底（不覆盖用户主动搜索行为）
   useEffect(() => {
@@ -173,37 +182,21 @@ export function EvidenceTab({
         </StaggerSection>
       ) : (
         <>
-          {/* Muse 式胶囊搜索框 + 4 档弹性分段器 + 数据源下拉 */}
+          {/* 紧凑单行筛选条：胶囊搜索框 + 4 档弹性分段器 + 数据源下拉 */}
           <StaggerSection index={1}>
-            <Card className="p-4 space-y-3">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <div className="relative flex-1 min-w-[220px]">
-                  <Search className="h-4 w-4 text-[#8B98A5] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Card className="p-3.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="h-4 w-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={keyword}
                     onChange={(e) => setKeyword(e.target.value)}
-                    placeholder="搜索证据编号、摘要、参考点或日志文件名..."
-                    className="h-9 w-full rounded-full border border-[#E6EBEE] bg-[#F7F9F9] pl-10 pr-4 text-[13.5px] text-[#0F1419] placeholder:text-[#8B98A5] focus:bg-white focus:border-[#1D9BF0] focus:outline-none focus:ring-2 focus:ring-[#1D9BF0]/20 transition-colors"
+                    placeholder="搜索证据编号、摘要、参考点或文件名..."
+                    className="h-9 w-full rounded-full border border-[#E6EBEE] bg-[#F7F9F9] pl-9 pr-3.5 text-[13px] text-[#0F1419] placeholder:text-[#8B98A5] focus:bg-white focus:border-[#1D9BF0] focus:outline-none focus:ring-2 focus:ring-[#1D9BF0]/20 transition-colors"
                   />
                 </div>
 
-                <select
-                  aria-label="按数据源筛选"
-                  value={sourceFilter}
-                  onChange={(e) => setSourceFilter(e.target.value)}
-                  className="h-9 rounded-full border border-[#E6EBEE] bg-[#F7F9F9] px-3.5 text-[13px] font-medium text-[#0F1419] focus:bg-white focus:border-[#1D9BF0] focus:outline-none cursor-pointer"
-                >
-                  <option value="ALL">全部数据源</option>
-                  {sources.map(([code, label]) => (
-                    <option key={code} value={code}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <SegmentedControl
                   layoutId="evidence-level-seg"
                   size="sm"
@@ -216,6 +209,21 @@ export function EvidenceTab({
                     { value: "info", label: `信息 (${counts.info})` },
                   ]}
                 />
+
+                <select
+                  aria-label="按数据源筛选"
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  className="h-8 rounded-full border border-[#E6EBEE] bg-[#F7F9F9] px-3 text-[12.5px] font-medium text-[#0F1419] focus:bg-white focus:border-[#1D9BF0] focus:outline-none cursor-pointer"
+                >
+                  <option value="ALL">全部数据源</option>
+                  {sources.map(([code, label]) => (
+                    <option key={code} value={code}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+
                 {(keyword || sourceFilter !== "ALL" || levelFilter !== "all") && (
                   <Button
                     size="xs"
@@ -226,7 +234,7 @@ export function EvidenceTab({
                       setKeyword("");
                     }}
                   >
-                    重置筛选
+                    重置
                   </Button>
                 )}
               </div>
@@ -240,7 +248,7 @@ export function EvidenceTab({
               onKeyDown={handleListKeyDown}
               className="border border-[#E6EBEE] rounded-[18px] bg-white overflow-hidden focus:outline-none focus:ring-2 focus:ring-[#1D9BF0]/20"
             >
-              <div className="grid grid-cols-[24px_62px_94px_64px_118px_minmax(0,1fr)_150px] gap-2 items-center px-4 py-2.5 bg-[#F7F9F9] border-b border-[#EFF3F4] text-[12px] font-semibold text-[#536471]">
+              <div className="grid grid-cols-[24px_62px_94px_64px_118px_minmax(0,1fr)_150px] gap-2 items-center px-4 py-2 bg-[#F7F9F9] border-b border-[#EFF3F4] text-[12px] font-semibold text-[#536471]">
                 <span />
                 <span>编号</span>
                 <span>数据源</span>
@@ -255,7 +263,7 @@ export function EvidenceTab({
                   当前筛选条件下暂无匹配证据，可尝试切换级别或清空搜索关键字。
                 </div>
               ) : (
-                <div className="divide-y divide-[#EFF3F4] max-h-[520px] overflow-y-auto">
+                <div className="divide-y divide-[#EFF3F4] h-[calc(100vh-300px)] min-h-[260px] overflow-y-auto">
                   {filtered.map((row) => {
                     const isSel = row.id === selectedId;
                     const isExp = row.id === expandedId;
@@ -273,9 +281,9 @@ export function EvidenceTab({
                             setSelectedId(row.id);
                             setExpandedId((prev) => (prev === row.id ? null : row.id));
                           }}
-                          className="w-full text-left grid grid-cols-[24px_62px_94px_64px_118px_minmax(0,1fr)_150px] gap-2 items-center px-4 py-2.5 cursor-pointer"
+                          className="w-full min-h-[36px] text-left grid grid-cols-[24px_62px_94px_64px_118px_minmax(0,1fr)_150px] gap-2 items-center px-4 py-1.5 cursor-pointer"
                         >
-                          <span className="text-[#8B98A5] flex items-center justify-center">
+                          <span className="text-[#64748B] flex items-center justify-center">
                             {isExp ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                           </span>
                           <span className="font-mono-code text-[13px] font-bold text-[#1A8CD8] tabular-nums">

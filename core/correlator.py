@@ -218,8 +218,11 @@ def _cohort_summary(group, items, group_modules):
     if du_rels:
         rntis = len({r["rnti"] for r in du_rels if r.get("rnti") is not None})
         ok_cnt = sum(1 for r in du_rels if r.get("severity") == Severity.NORMAL or (r.get("air") or {}).get("recovered"))
-        abn_rels = [r for r in du_rels if (r.get("air") or {}).get("sustained") or r.get("severity") in ALERT]
-        du_seg = f"DU 日志时段覆盖 {len(du_rels)} 次释放（{rntis} 个 RNTI），其中 {ok_cnt} 次释放前空口正常、{len(abn_rels)} 次空口异常"
+        hist_only = lambda r: bool((r.get("air") or {}).get("historical_drop_no_late") and not (r.get("air") or {}).get("sustained") and r.get("severity") != Severity.CRITICAL)
+        hist_cnt = sum(1 for r in du_rels if hist_only(r))
+        abn_rels = [r for r in du_rels if not hist_only(r) and ((r.get("air") or {}).get("sustained") or r.get("severity") in ALERT)]
+        hist_txt = f"、{hist_cnt} 次仅历史突降待核实" if hist_cnt else ""
+        du_seg = f"DU 日志时段覆盖 {len(du_rels)} 次释放（{rntis} 个 RNTI），其中 {ok_cnt} 次释放前空口正常、{len(abn_rels)} 次空口异常{hist_txt}"
         if abn_rels and (spans_by_crnti or crnti_to_imsis):
             abn_imsis, unmapped = set(), set()
             for r in abn_rels:
@@ -305,6 +308,8 @@ def _fact(e):
             return (f"RNTI {e.refs['rnti']} 早期短时抖动，重传失败 {m['outside_failures']} 次，"
                     f"最后 1.5 秒已恢复，上行误块率 {m['recent_ul_bler_pct']:.2f}%，最低 SINR {m['recent_min_sinr_db']:g} dB")
         parts = [f"RNTI {e.refs['rnti']} 释放前"]
+        if cs := m.get("causal_summary"):
+            parts.append(f"因果：{cs}；")
         for key, label, unit in (("ul_bler_pct", "UL BLER", "%"), ("dl_bler_pct", "DL BLER峰值", "%"),
                                  ("min_sinr_db", "最低SINR", "dB")):
             if m.get(key) is not None:

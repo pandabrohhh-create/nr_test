@@ -76,6 +76,11 @@ def _offline(pack, mode, model):
                 rep_samples.append(clean_rule)
                 rep_ids.extend(ids)
             else:
+                if not has_cohort:
+                    cs = next((lookup[i].metrics.get("causal_summary") for i in ids
+                               if lookup[i].metrics.get("causal_summary")), "")
+                    if cs and cs not in clean_rule:
+                        clean_rule = f"{clean_rule}；上下行因果：{cs}"
                 findings.append(dict(title=label, detail=clean_rule, cited_ids=ids))
         if rep_samples:
             findings.append(dict(title=f"{label}（代表样本）", detail="典型代表样本：" + "；".join(rep_samples[:3]),
@@ -117,15 +122,25 @@ def _offline(pack, mode, model):
         severity = e.severity.value
         if e.category == "log_error_group":
             base_verdict = f"{'CU' if domain == 'CU/RRC' else '基站'} 调测出现异常记录，需核对业务影响。"
+        elif e.metrics.get("historical_drop_no_late") and not e.metrics.get("sustained") and e.severity != Severity.CRITICAL:
+            base_verdict = "存在早期空口突降，但临近释放末段证据不足，需核实是否异常掉线。"
         elif domain == UNKNOWN and releases:
             base_verdict = "释放前存在无线波动，证据不足以认定为持续空口掉线。"
+        elif cs := e.metrics.get("causal_summary"):
+            rnti = e.refs.get("rnti")
+            who = f"RNTI {rnti} " if rnti is not None else ""
+            base_verdict = f"存在异常空口掉线，优先排查 {domain}：{who}{cs}"
         else:
             base_verdict = f"建议优先检查：{e.summary}"
         if cohort_info and eid in cohort_info[1]:
             core_txt = cohort_info[0].removeprefix("群体汇总：").split("（明细仅展示前")[0].rstrip("。")
             has_drop = not re.search(r"(?<!\d)0 次空口异常", core_txt) and any(
                 (lookup[ge].source == SourceType.DU_DEBUG and (
-                    (lookup[ge].category == "ue_release" and (lookup[ge].severity in (Severity.CRITICAL, Severity.WARN) or lookup[ge].metrics.get("sustained")))
+                    (lookup[ge].category == "ue_release" and not (
+                        lookup[ge].metrics.get("historical_drop_no_late")
+                        and not lookup[ge].metrics.get("sustained")
+                        and lookup[ge].severity != Severity.CRITICAL
+                    ) and (lookup[ge].severity in (Severity.CRITICAL, Severity.WARN) or lookup[ge].metrics.get("sustained")))
                     or (lookup[ge].category == "air_interface_drop" and lookup[ge].severity in (Severity.CRITICAL, Severity.WARN))
                 )) or (lookup[ge].source == SourceType.SIGNALING and lookup[ge].category == "ue_release"
                        and lookup[ge].severity in (Severity.CRITICAL, Severity.WARN))

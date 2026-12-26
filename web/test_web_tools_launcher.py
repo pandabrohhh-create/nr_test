@@ -345,7 +345,72 @@ def test_web_imports_without_pywebview():
     code = (
         "import sys; sys.modules['webview'] = None; "
         "import web, web.sse, web.serializer, web.dialog_helper, web.tools_runner, "
-        "web.state, web.routes, web.server, web.launcher"
+        "web.state, web.routes, web.server, web.launcher, web.export_guard"
     )
     proc = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=20)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_p1_04_phy_failure_preserves_previous_source_and_p0_02_save_csv_dialog(tool_server, tmp_path, monkeypatch):
+    """P1-04 PHY 新任务失败保留上轮 source_name；P0-02 save_csv 独立对话框与后缀拦截。"""
+    srv = tool_server
+    port = srv.server_port
+    auth = {"X-Session-Token": srv.state.session_token, "X-CSRF-Token": srv.state.csrf_token}
+
+    log_a = tmp_path / "phy_ok_A.log"
+    log_b = tmp_path / "phy_fail_B.log"
+    log_a.write_text("[phy1] 10.0\n", encoding="utf-8")
+    log_b.write_text("bad\n", encoding="utf-8")
+
+    def fake_run(log_path, task_dir, **kwargs):
+        if Path(log_path).name == "phy_fail_B.log":
+            return {"ok": False, "stage": "parse", "reason": "样本 B 解析失败"}
+        out = Path(task_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        files = {}
+        for name in tools_runner.ARTIFACTS:
+            fp = out / name
+            fp.write_bytes(PNG_BYTES if name.endswith(".png") else b"ok")
+            files[name] = str(fp)
+        stat = {"总样本数": 2, "有效样本数": 2, "剔除0值数": 0, "正样本数": 1, "负样本数": 1,
+                "最小值": -1.0, "最大值": 1.0, "平均值": 0.0, "中位数": 0.0, "标准差": 0.5}
+        return {"ok": True, "stage": "done", "reason": "", "stream_type": "单流",
+                "is_single_stream": True, "stream2_all_zero": True,
+                "stats": {"流1": stat, "流2": stat}, "output_dir": str(out), "files": files}
+
+    monkeypatch.setattr(tools_runner, "run_phy_script", fake_run)
+    assert _req(port, "POST", "/api/tools/phy/run", headers=auth, body={"log_path": str(log_a)})[0] == 202
+    for _ in range(60):
+        st_s = json.loads(_req(port, "GET", "/api/tools/phy/status", headers=auth)[2])
+        if not st_s["running"] and st_s["has_result"]:
+            break
+        time.sleep(0.05)
+    assert st_s["source_name"] == "phy_ok_A.log"
+
+    # 运行 B 失败后，has_result 仍归属 A，不得把来源标成 B
+    assert _req(port, "POST", "/api/tools/phy/run", headers=auth, body={"log_path": str(log_b)})[0] == 202
+    for _ in range(60):
+        st_after = json.loads(_req(port, "GET", "/api/tools/phy/status", headers=auth)[2])
+        if not st_after["running"] and st_after["error"]:
+            break
+        time.sleep(0.05)
+    assert st_after["has_result"] is True
+    assert st_after["source_name"] == "phy_ok_A.log"
+    assert st_after["error"]["reason"] == "样本 B 解析失败"
+
+    # PNG 导出拒绝非 .png 后缀（如 .log / .pcap）
+    bad_ext = tmp_path / "other.pcap"
+    bad_ext.write_bytes(b"pcap")
+    st_bad, _, _ = _req(port, "POST", "/api/tools/phy/export", headers=auth, body={
+        "mode": "image", "stream": "流1", "target_path": str(bad_ext),
+    })
+    assert st_bad == 400 and bad_ext.read_bytes() == b"pcap"
+
+    # dialog_helper save_csv 独立扩展名 .csv
+    seen_kw = {}
+    fake_tk = SimpleNamespace(Tk=lambda: SimpleNamespace(
+        withdraw=lambda: None, attributes=lambda *a: None, update_idletasks=lambda: None, destroy=lambda: None,
+    ))
+    fake_fd = SimpleNamespace(asksaveasfilename=lambda **kw: (seen_kw.update(kw), str(tmp_path / "out.csv"))[1])
+    res_csv = dialog_helper.pick_native({"mode": "save_csv", "default_name": "sig.csv"}, fake_tk, fake_fd)
+    assert seen_kw.get("defaultextension") == ".csv" and res_csv["paths"][0].endswith("out.csv")

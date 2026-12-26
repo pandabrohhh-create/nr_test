@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { motion, useSpring } from "motion/react";
+import { motion, useReducedMotion, useSpring } from "motion/react";
 import {
   Activity,
   BarChart3,
@@ -43,6 +43,7 @@ export function Sidebar({
 }) {
   const [hovered, setHovered] = useState<NavKey | null>(null);
   const [ready, setReady] = useState(false);
+  const reducedMotion = useReducedMotion();
 
   const btnRefs = useRef<Partial<Record<NavKey, HTMLButtonElement | null>>>({});
   const pillRefs = useRef<Partial<Record<NavKey, HTMLSpanElement | null>>>({});
@@ -60,7 +61,7 @@ export function Sidebar({
       if (!btn || !pill) return;
       const nextY = btn.offsetTop + Math.round((btn.offsetHeight - 48) / 2);
       const nextW = pill.offsetWidth;
-      if (immediate) {
+      if (immediate || reducedMotion) {
         springY.jump(nextY);
         springW.jump(nextW);
       } else {
@@ -69,7 +70,7 @@ export function Sidebar({
       }
       if (!ready) setReady(true);
     },
-    [ready, springW, springY],
+    [ready, reducedMotion, springW, springY],
   );
 
   useLayoutEffect(() => {
@@ -133,8 +134,8 @@ export function Sidebar({
               onClick={() => onSelect(item.key)}
               aria-current={isActive ? "page" : undefined}
               className={cn(
-                "relative z-10 h-[52px] w-full flex items-center text-left cursor-pointer spring-press active:scale-[0.97]",
-                "focus-visible:outline-none",
+                "relative z-10 h-[52px] w-full flex items-center text-left rounded-full cursor-pointer spring-press active:scale-[0.97]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D9BF0]/45",
               )}
             >
               <span

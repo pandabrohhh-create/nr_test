@@ -256,6 +256,8 @@ def filter_row_indices(
                 row.get("info", ""),
                 row.get("src", ""),
                 row.get("dst", ""),
+                row.get("src_port", ""),
+                row.get("dst_port", ""),
                 row.get("c_rnti", ""),
                 row.get("imsi", ""),
                 row.get("attempt_id", ""),

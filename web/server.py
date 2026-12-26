@@ -10,7 +10,7 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import COOKIE_NAME, ROOT, decoder_routes, routes
+from . import COOKIE_NAME, ROOT, chat_routes, decoder_routes, routes
 from .sse import HEARTBEAT_FRAME
 from .state import AppState
 
@@ -73,6 +73,7 @@ _GET_ROUTES = {
     "/api/settings": routes.handle_get_settings,
     "/api/decoder/status": decoder_routes.handle_decoder_status,
     "/api/decoder/access-analysis": decoder_routes.handle_decoder_access_get,
+    "/api/chat/history": chat_routes.handle_chat_history,
 }
 _GET_QUERY_ROUTES = {
     "/api/charts/file": routes.handle_chart_file,
@@ -97,6 +98,8 @@ _POST_ROUTES = {
     "/api/decoder/access-analysis": decoder_routes.handle_decoder_access_start,
     "/api/decoder/preheat": decoder_routes.handle_decoder_preheat,
     "/api/decoder/export-csv": decoder_routes.handle_decoder_export_csv,
+    "/api/chat": chat_routes.handle_chat_ask,
+    "/api/chat/reset": chat_routes.handle_chat_reset,
 }
 
 
@@ -125,22 +128,32 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
         raw_host = (self.headers.get("Host") or "").strip()
         if not raw_host:
             return False
-        parsed = urlsplit(f"http://{raw_host}")
-        return (parsed.hostname or "").lower() in _ALLOWED_HOSTS
+        try:
+            parsed = urlsplit(f"http://{raw_host}")
+            port = parsed.port
+        except ValueError:
+            return False
+        if (parsed.hostname or "").lower() not in _ALLOWED_HOSTS:
+            return False
+        eff_port = port if port is not None else 80
+        return eff_port == self.server.server_port
 
-    def _origin_allowed(self) -> bool:
+    def _origin_allowed(self, *, require_origin: bool = False) -> bool:
         origin = self.headers.get("Origin")
         if origin is None:
-            return True
+            return not require_origin
         origin = origin.strip()
         if not origin or origin.lower() == "null":
             return False
-        parsed = urlsplit(origin)
+        try:
+            parsed = urlsplit(origin)
+            port = parsed.port
+        except ValueError:
+            return False
         if parsed.scheme != "http" or (parsed.hostname or "").lower() not in _ALLOWED_HOSTS:
             return False
-        if parsed.port is not None and parsed.port != self.server.server_port:
-            return False
-        return True
+        eff_port = port if port is not None else 80
+        return eff_port == self.server.server_port
 
     def _check_session(self) -> bool:
         return self.state.verify_session(
@@ -332,9 +345,12 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         if not path.startswith("/api/"):
             return self._send_json(404, {"error": "未知接口"})
-        if not self._check_session():
+        token_hdr = self.headers.get("X-Session-Token")
+        token_ok = bool(token_hdr and self.state.verify_session(None, token_hdr))
+        cookie_ok = (not token_ok) and self.state.verify_session(self.headers.get("Cookie"), None)
+        if not (token_ok or cookie_ok):
             return self._send_json(401, {"error": "未授权访问"})
-        if not self._host_allowed() or not self._origin_allowed():
+        if not self._host_allowed() or not self._origin_allowed(require_origin=cookie_ok):
             return self._send_json(403, {"error": "非法来源或 Host 校验未通过"})
         if not self.state.verify_csrf(self.headers.get("X-CSRF-Token")):
             return self._send_json(403, {"error": "CSRF 校验未通过"})

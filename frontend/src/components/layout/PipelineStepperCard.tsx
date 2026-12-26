@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import {
   AlertTriangle,
   Check,
@@ -79,6 +79,7 @@ export function PipelineStepperCard({
   sampleCount: number;
 }) {
   const isAi = mode === "api";
+  const reducedMotion = useReducedMotion();
   const effectiveSteps = useMemo(() => {
     if (steps.length === 4) return steps;
     return DEFAULT_STEPS.map((s) =>
@@ -104,7 +105,7 @@ export function PipelineStepperCard({
     }
   }, [running, runningStep, allDone]);
 
-  // 实时单步秒表（按 0.1s 跳动，步骤完成后定格真实 step.elapsed）
+  // 实时单步秒表（正常 0.1s 跳动，reducedMotion 时按整秒刷新，完成后定格真实 step.elapsed）
   useEffect(() => {
     if (!running || !runningStep) {
       stepStartRef.current = null;
@@ -114,20 +115,22 @@ export function PipelineStepperCard({
       stepStartRef.current = { idx: runningStep.index, startedAt: performance.now() };
       setStepLiveSec(0);
     }
+    const tickMs = reducedMotion ? 1000 : 100;
     const timer = window.setInterval(() => {
       if (stepStartRef.current) {
         setStepLiveSec((performance.now() - stepStartRef.current.startedAt) / 1000);
       }
-    }, 100);
+    }, tickMs);
     return () => window.clearInterval(timer);
-  }, [running, runningStep]);
+  }, [running, runningStep, reducedMotion]);
 
   const inspected = effectiveSteps[selectedIdx - 1] ?? effectiveSteps[0];
+  const liveSecText = reducedMotion ? `${Math.floor(stepLiveSec)}s` : `${stepLiveSec.toFixed(1)}s`;
   const inspectedTime =
     inspected.status === "done"
       ? fmtSec(inspected.elapsed)
       : inspected.status === "running"
-        ? `${stepLiveSec.toFixed(1)}s`
+        ? liveSecText
         : "—";
 
   const accentColor = isAi ? "#7856FF" : "#1D9BF0";
@@ -185,8 +188,9 @@ export function PipelineStepperCard({
           {effectiveSteps.map((step, i) => {
             const isDone = step.status === "done";
             const isRun = step.status === "running";
-            const isSelected = selectedIdx === step.index && hasActivity;
-            const clickable = isDone || isRun;
+            const hasWarn = step.items.some((it) => it.status === "warn");
+            const isSelected = selectedIdx === step.index && (hasActivity || hasWarn);
+            const clickable = isDone || isRun || hasWarn;
             const prevDone = i > 0 && effectiveSteps[i - 1].status === "done";
 
             return (
@@ -209,7 +213,7 @@ export function PipelineStepperCard({
                   onClick={() => clickable && setSelectedIdx(step.index)}
                   title={clickable ? `查看「${step.label}」阶段明细` : step.label}
                   className={cn(
-                    "relative z-10 flex flex-col items-center gap-1 focus:outline-none",
+                    "relative z-10 flex flex-col items-center gap-1 rounded-[12px] px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D9BF0]/45",
                     clickable ? "cursor-pointer spring-press active:scale-95" : "cursor-default",
                   )}
                 >
@@ -217,13 +221,17 @@ export function PipelineStepperCard({
                     className={cn(
                       "h-7 w-7 rounded-full flex items-center justify-center text-[12px] font-bold tabular-nums border-2 transition-all",
                       isDone
-                        ? "bg-[#00BA7C] border-[#00BA7C] text-white"
+                        ? hasWarn
+                          ? "bg-[#F5A623] border-[#F5A623] text-white"
+                          : "bg-[#00BA7C] border-[#00BA7C] text-white"
                         : isRun
                           ? isAi
                             ? "bg-white border-[#7856FF] text-[#7856FF] shadow-[0_0_0_4px_rgba(120,86,255,0.14)] animate-pulse"
                             : "bg-white border-[#1D9BF0] text-[#1D9BF0] shadow-[0_0_0_4px_rgba(29,155,240,0.14)] animate-pulse"
-                          : "bg-white border-[#D7E0E5] text-[#8B98A5]",
-                      isSelected && isDone && "ring-2 ring-offset-1 ring-[#00BA7C]/40",
+                          : hasWarn
+                            ? "bg-white border-[#F5A623] text-[#9A6206]"
+                            : "bg-white border-[#D7E0E5] text-[#64748B]",
+                      isSelected && (isDone || hasWarn) && "ring-2 ring-offset-1 ring-[#00BA7C]/40",
                     )}
                   >
                     {isDone ? <Check className="h-3.5 w-3.5" strokeWidth={2.8} /> : step.index}
@@ -234,16 +242,16 @@ export function PipelineStepperCard({
                       "text-[12px] leading-tight whitespace-nowrap",
                       isSelected || isRun
                         ? "font-bold text-[#0F1419]"
-                        : isDone
+                        : isDone || hasWarn
                           ? "font-semibold text-[#0F1419]"
-                          : "font-medium text-[#8B98A5]",
+                          : "font-medium text-[#64748B]",
                     )}
                   >
                     {step.label}
                   </span>
 
                   <span className="h-3.5 text-[10.5px] text-[#536471] tabular-nums leading-none">
-                    {isDone ? fmtSec(step.elapsed) : isRun ? `${stepLiveSec.toFixed(1)}s` : ""}
+                    {isDone ? fmtSec(step.elapsed) : isRun ? liveSecText : ""}
                   </span>
                 </button>
               </div>
@@ -274,7 +282,7 @@ export function PipelineStepperCard({
             </div>
 
             {inspected.items.length === 0 ? (
-              <div className="text-[12px] text-[#8B98A5] py-1">等待该阶段执行明细…</div>
+              <div className="text-[12px] text-[#64748B] py-1">等待该阶段执行明细…</div>
             ) : (
               <div className="space-y-1.5">
                 {inspected.items.map((item) => (

@@ -284,3 +284,115 @@ def test_settings_masking_preserve_key_and_env_override(live_server, tmp_path, m
     assert resp["model"] == "from-dotenv"
     assert set(resp["overridden"]) == {"model", "api_key"}
     assert env_key not in raw.decode("utf-8") and real_key not in raw.decode("utf-8")
+
+
+def test_p1_03_chart_no_store_and_p1_06_strict_endpoint_origin_host(live_server, tmp_path):
+    """P1-03 图表响应禁止缓存；P1-06 严格校验 Host 端口与 Cookie 写请求 Origin。"""
+    srv, _ = live_server
+    port = srv.server_port
+    auth = {"X-Session-Token": srv.state.session_token, "X-CSRF-Token": srv.state.csrf_token}
+
+    # P1-03: PNG 响应必须携带 no-store
+    png = tmp_path / "fresh.png"
+    png.write_bytes(PNG_BYTES)
+    cid = srv.state.register_chart(png, "diag")
+    st, hdrs, _ = _req(port, "GET", f"/api/charts/file?id={cid}", headers=auth)
+    assert st == 200 and "no-store" in hdrs.get("Cache-Control", "").lower()
+
+    # 获取浏览器 Cookie 会话
+    ticket = srv.state.ensure_ticket()
+    st_b, hdrs_b, _ = _req(port, "GET", f"/auth/bootstrap?ticket={ticket}")
+    assert st_b == 302
+    cookie = hdrs_b["Set-Cookie"].split(";", 1)[0]
+    csrf = srv.state.csrf_token
+
+    # P1-06: Cookie POST 缺 Origin / 错误端口 Origin / 错误协议 Origin / 错误 Host 端口 -> 全部 403
+    bad_cases = [
+        {"Cookie": cookie, "X-CSRF-Token": csrf},
+        {"Cookie": cookie, "X-CSRF-Token": csrf, "Origin": "http://127.0.0.1"},
+        {"Cookie": cookie, "X-CSRF-Token": csrf, "Origin": f"http://127.0.0.1:{port + 1}"},
+        {"Cookie": cookie, "X-CSRF-Token": csrf, "Origin": f"https://127.0.0.1:{port}"},
+        {"Cookie": cookie, "X-CSRF-Token": csrf, "Origin": f"http://127.0.0.1:{port}", "Host": f"127.0.0.1:{port + 1}"},
+        {"Cookie": cookie, "X-CSRF-Token": csrf, "Origin": f"http://127.0.0.1:{port}", "Host": "127.0.0.1"},
+        {"X-Session-Token": srv.state.session_token, "X-CSRF-Token": csrf, "Host": "127.0.0.1:badport"},
+    ]
+    for hdr in bad_cases:
+        st_bad, _, _ = _req(port, "POST", "/api/classify-cu", headers=hdr, body={"paths": []})
+        assert st_bad == 403, f"应拒绝非法端点请求：{hdr}"
+
+    # 显式本地 Token 无 Origin 但合法 Host -> 仍允许；合法 Cookie + 同端口 Origin -> 允许
+    st_ok1, _, _ = _req(port, "POST", "/api/classify-cu", headers=auth, body={"paths": []})
+    st_ok2, _, _ = _req(
+        port, "POST", "/api/classify-cu",
+        headers={"Cookie": cookie, "X-CSRF-Token": csrf, "Origin": f"http://localhost:{port}"},
+        body={"paths": []},
+    )
+    assert st_ok1 == 200 and st_ok2 == 200
+
+
+def test_short_5char_secret_scrubbed_in_cli_and_sse(live_server, tmp_path, monkeypatch):
+    """P0-05 残余：5 字符短密钥不得被放行，在 CLI 进度回调、/api/diagnose 与 SSE 事件中全链路脱敏。"""
+    import cli
+    from ai.qwen_client import AIError
+    from core.schemas import DiagnosisResult
+
+    srv, _ = live_server
+    port = srv.server_port
+    auth = {"X-Session-Token": srv.state.session_token, "X-CSRF-Token": srv.state.csrf_token}
+
+    cfg_dir = tmp_path / "cfg_s5"
+    cfg_dir.mkdir()
+    monkeypatch.setattr(qwen_client, "CONFIG_DIR", cfg_dir)
+    for var in ("QWEN_API_KEY", "QWEN_BASE_URL", "QWEN_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    s5 = "p4" + "w8q"
+    (cfg_dir / "settings.example.json").write_text(json.dumps({
+        "llm": {"base_url": "https://ex.invalid/v1", "model": "m-safe", "temperature": 0.1}
+    }), encoding="utf-8")
+    (cfg_dir / "settings.local.json").write_text(json.dumps({
+        "llm": {"api_key": s5, "model": f"m-{s5}", "base_url": "https://ex.invalid/v1"}
+    }), encoding="utf-8")
+
+    # 1) CLI progress_callback 脱敏 5 字符短密钥
+    du_log = tmp_path / "du_mini.log"
+    du_log.write_text("[2026-12-25T10:50:02.000]handle_ue_ctx_rel_cmd ueid[17001]\n", encoding="utf-8")
+    cli_events: list[dict] = []
+    stub_diag = DiagnosisResult(mode="api", model="m-safe", overall_verdict="ok", root_cause_domain="UNKNOWN", confidence=0.5, findings=[], next_actions=[], bug_draft="")
+    monkeypatch.setattr(cli, "diagnose", lambda *_a, **_k: stub_diag)
+    cli.run_pipeline(du=[du_log], mode="api", out=tmp_path / "out_cli", progress_callback=cli_events.append)
+    cli_dump = json.dumps(cli_events, ensure_ascii=False)
+    assert s5 not in cli_dump and "[REDACTED]" in cli_dump
+
+    # 2) /api/diagnose 拦截含 5 字符短密钥的 model / base_url
+    st_blk, _, raw_blk = _req(port, "POST", "/api/diagnose", headers=auth, body={"mode": "api", "du": [str(du_log)]})
+    blk_txt = raw_blk.decode("utf-8")
+    assert st_blk == 400 and "不能包含密钥" in blk_txt and s5 not in blk_txt
+
+    # 3) 合法配置运行时，SSE task_progress 与 task_failed 必须对 5 字符短密钥脱敏
+    (cfg_dir / "settings.local.json").write_text(json.dumps({
+        "llm": {"api_key": s5, "model": "m-safe", "base_url": "https://ex.invalid/v1"}
+    }), encoding="utf-8")
+
+    def fake_pipeline(*_a, progress_callback=None, **_k):
+        if progress_callback:
+            progress_callback({
+                "pct": 75, "step_index": 3, "step_key": "reason", "step_label": "推理",
+                "step_verb": f"调用 {s5}", "step_status": "running", "step_elapsed": None,
+                "item": {"id": "reason_submit", "icon": "brain", "text": "提交", "value": f"m-{s5}", "status": "running"},
+            })
+        raise AIError(f"upstream failed with {s5}")
+
+    monkeypatch.setattr(cli, "run_pipeline", fake_pipeline)
+    st_go, _, _ = _req(port, "POST", "/api/diagnose", headers=auth, body={"mode": "api", "du": [str(du_log)]})
+    assert st_go == 202
+    deadline = time.monotonic() + 5.0
+    sse_dump = ""
+    while time.monotonic() < deadline:
+        sub, replay = srv.state.sse.subscribe(last_event_id=0)
+        srv.state.sse.unsubscribe(sub)
+        sse_dump = b"".join(replay).decode("utf-8")
+        if not srv.state.get_diag_snapshot()["running"] and "task_failed" in sse_dump:
+            break
+        time.sleep(0.05)
+    assert "task_progress" in sse_dump and "task_failed" in sse_dump
+    assert s5 not in sse_dump and "[REDACTED]" in sse_dump

@@ -1,9 +1,10 @@
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
-import { AlertCircle, WifiOff } from "lucide-react";
+import { AlertCircle, Sparkles, WifiOff } from "lucide-react";
 import { ApiError, api, setUnauthorizedHandler } from "./api/client";
 import type {
   AccessAnalysisReport,
+  ChatMessage,
   DecoderProgressState,
   DecoderStatus,
   DiagnosisResultPayload,
@@ -12,6 +13,7 @@ import type {
   PipelineStep,
   SlotPaths,
 } from "./api/types";
+import { AiAssistantDrawer } from "./components/assistant/AiAssistantDrawer";
 import { DecoderWorkspace } from "./components/decoder/DecoderWorkspace";
 import { ChartsTab } from "./components/diagnosis/ChartsTab";
 import { EvidenceTab } from "./components/diagnosis/EvidenceTab";
@@ -21,15 +23,41 @@ import { type NavKey, Sidebar } from "./components/layout/Sidebar";
 import { SettingsView } from "./components/settings/SettingsView";
 import { PhyView } from "./components/tools/PhyView";
 import { PingView } from "./components/tools/PingView";
+import { GlobalContextMenu } from "./components/ui/ContextMenu";
 import { Lightbox, ToastContainer, useToasts } from "./components/ui/overlays";
 import { useSSE } from "./hooks/useSSE";
 
 const LEFT_DEFAULT = 240;
-const LEFT_MIN = 184;
+const LEFT_MIN = 204;
 const LEFT_MAX = 310;
 const RIGHT_DEFAULT = 316;
 const RIGHT_MIN = 260;
 const RIGHT_MAX = 480;
+const MAIN_MIN = 620;
+
+function clampRailWidths(
+  rawLeft: number,
+  rawRight: number,
+  winW: number,
+  priority: "left" | "right" = "right",
+): [number, number] {
+  let l = Math.min(LEFT_MAX, Math.max(LEFT_MIN, Math.round(rawLeft)));
+  const effRightMax = winW < 1360 ? Math.min(RIGHT_MAX, 340) : RIGHT_MAX;
+  let r = Math.min(effRightMax, Math.max(RIGHT_MIN, Math.round(rawRight)));
+  if (winW >= 1180) {
+    const budget = Math.max(LEFT_MIN + RIGHT_MIN, winW - MAIN_MIN);
+    if (l + r > budget) {
+      if (priority === "left") {
+        r = Math.max(RIGHT_MIN, budget - l);
+        l = Math.max(LEFT_MIN, Math.min(l, budget - r));
+      } else {
+        l = Math.max(LEFT_MIN, budget - r);
+        r = Math.max(RIGHT_MIN, Math.min(r, budget - l));
+      }
+    }
+  }
+  return [l, r];
+}
 
 const EMPTY_SLOTS: SlotPaths = { pcap: [], du: [], cu_debug: [], cu_stats: [], phy: [] };
 const EMPTY_PHY: PhyStatus = {
@@ -46,6 +74,7 @@ const EMPTY_PHY: PhyStatus = {
 };
 const EMPTY_PING: PingStatus = { has_result: false, chart_id: null, summary_metrics: null };
 const EMPTY_DECODER: DecoderStatus = {
+  decode_gen: 0,
   decoding: false,
   analyzing: false,
   pcap_path: "",
@@ -98,9 +127,24 @@ export function App() {
   const [sessionReady, setSessionReady] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
 
-  // 左右侧栏可拖拽宽度（双击恢复默认）
+  // 左右侧栏可拖拽宽度（双击恢复默认，自动随视口钳制保证主区 >= 620px）
   const [leftWidth, setLeftWidth] = useState(LEFT_DEFAULT);
   const [rightWidth, setRightWidth] = useState(RIGHT_DEFAULT);
+  const leftWidthRef = useRef(leftWidth);
+  leftWidthRef.current = leftWidth;
+  const rightWidthRef = useRef(rightWidth);
+  rightWidthRef.current = rightWidth;
+
+  useEffect(() => {
+    const clampOnResize = () => {
+      const [nl, nr] = clampRailWidths(leftWidthRef.current, rightWidthRef.current, window.innerWidth);
+      setLeftWidth(nl);
+      setRightWidth(nr);
+    };
+    clampOnResize();
+    window.addEventListener("resize", clampOnResize);
+    return () => window.removeEventListener("resize", clampOnResize);
+  }, []);
 
   // 跨页持久化状态统一托管在 App 顶层，7 页切换零丢失
   const [slots, setSlots] = useState<SlotPaths>(EMPTY_SLOTS);
@@ -112,6 +156,7 @@ export function App() {
   const [pingSelectedPath, setPingSelectedPath] = useState("");
 
   const [result, setResult] = useState<DiagnosisResultPayload | null>(null);
+  const [diagResultSeq, setDiagResultSeq] = useState(0);
   const [staleInput, setStaleInput] = useState(false);
   const [diagRunning, setDiagRunning] = useState(false);
   const [diagError, setDiagError] = useState<string | null>(null);
@@ -135,7 +180,18 @@ export function App() {
   const lastMainPcapRef = useRef("");
   const autoDecodedPathRef = useRef("");
   const [apiKeySet, setApiKeySet] = useState(false);
-  const [openingDecoder, setOpeningDecoder] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatModel, setChatModel] = useState("");
+  const [chatSending, setChatSending] = useState(false);
+  const chatSendingRef = useRef(false);
+  chatSendingRef.current = chatSending;
+  const chatSessionSeqRef = useRef(0);
+  const chatAskAbortRef = useRef<AbortController | null>(null);
+  const chatHistAbortRef = useRef<AbortController | null>(null);
+  const [chatPendingQuestion, setChatPendingQuestion] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [chatLastFailedQuestion, setChatLastFailedQuestion] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; title: string } | null>(null);
 
   const startResize = useCallback(
@@ -150,9 +206,13 @@ export function App() {
       const onMove = (ev: PointerEvent) => {
         const dx = ev.clientX - startX;
         if (side === "left") {
-          setLeftWidth(Math.min(LEFT_MAX, Math.max(LEFT_MIN, Math.round(startWidth + dx))));
+          const [nl, nr] = clampRailWidths(startWidth + dx, rightWidthRef.current, window.innerWidth, "left");
+          setLeftWidth(nl);
+          setRightWidth(nr);
         } else {
-          setRightWidth(Math.min(RIGHT_MAX, Math.max(RIGHT_MIN, Math.round(startWidth - dx))));
+          const [nl, nr] = clampRailWidths(leftWidthRef.current, startWidth - dx, window.innerWidth, "right");
+          setLeftWidth(nl);
+          setRightWidth(nr);
         }
       };
 
@@ -174,10 +234,24 @@ export function App() {
     return result.evidences.filter((e) => e.severity === "CRITICAL" || e.severity === "WARN").length;
   }, [result]);
 
+  const invalidateChatSession = useCallback(() => {
+    chatSessionSeqRef.current += 1;
+    chatAskAbortRef.current?.abort();
+    chatAskAbortRef.current = null;
+    chatHistAbortRef.current?.abort();
+    chatHistAbortRef.current = null;
+    setChatSending(false);
+    setChatPendingQuestion(null);
+    setChatMessages([]);
+    setChatError(null);
+    setChatLastFailedQuestion(null);
+  }, []);
+
   const refreshLatestResult = useCallback(async () => {
     try {
       const latest = await api.getLatestResult();
       setResult(latest);
+      setDiagResultSeq((n) => n + 1);
       if (latest.pipeline_steps && latest.pipeline_steps.length === 4) {
         setPipelineSteps(latest.pipeline_steps);
       }
@@ -260,7 +334,24 @@ export function App() {
         void refreshDecoderStatus();
         void api
           .getSettings()
-          .then((cfg) => alive && setApiKeySet(cfg.api_key_set))
+          .then((cfg) => {
+            if (!alive) return;
+            setApiKeySet(cfg.api_key_set);
+            setChatModel(cfg.model || "");
+          })
+          .catch(() => undefined);
+        const initChatSeq = chatSessionSeqRef.current;
+        const initHistCtrl = new AbortController();
+        chatHistAbortRef.current?.abort();
+        chatHistAbortRef.current = initHistCtrl;
+        void api
+          .getChatHistory(initHistCtrl.signal)
+          .then((hist) => {
+            if (!alive || initChatSeq !== chatSessionSeqRef.current) return;
+            setChatMessages(hist.messages || []);
+            setApiKeySet(hist.api_key_set);
+            if (hist.model) setChatModel(hist.model);
+          })
           .catch(() => undefined);
       })
       .catch((err) => {
@@ -321,6 +412,7 @@ export function App() {
       if (d.steps && d.steps.length === 4) {
         setPipelineSteps(d.steps);
       }
+      invalidateChatSession();
       void refreshLatestResult();
       notify(`诊断完成（${d.elapsed.toFixed(2)}s · ${d.evidence_count} 条证据 · ${d.chart_count} 张图表）`, "success");
     },
@@ -347,6 +439,7 @@ export function App() {
       setAccessReport(null);
       setDecoderStatus((prev) => ({
         ...prev,
+        decode_gen: d.decode_gen,
         decoding: true,
         analyzing: false,
         pcap_name: d.pcap_name,
@@ -430,20 +523,6 @@ export function App() {
         setDiagError(msg);
         notify(msg, "error", 5000);
       }
-    }
-  };
-
-  const handleOpenDecoder = async (overridePath?: string) => {
-    if (openingDecoder) return;
-    setOpeningDecoder(true);
-    try {
-      const pcap = overridePath || decoderSelectedPath || decoderStatus.pcap_path || slots.pcap[0];
-      await api.openDecoder(pcap);
-      notify(pcap ? "已启动旧版专业信令解码器并带入抓包" : "已启动旧版专业信令解码器", "success");
-    } catch (err) {
-      notify(err instanceof ApiError ? err.message : "启动信令解码器失败", "error");
-    } finally {
-      setOpeningDecoder(false);
     }
   };
 
@@ -551,6 +630,75 @@ export function App() {
     setJumpTarget((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
 
+  const handleOpenAssistant = useCallback(() => {
+    setAssistantOpen(true);
+    const reqSeq = chatSessionSeqRef.current;
+    chatHistAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    chatHistAbortRef.current = ctrl;
+    void api
+      .getChatHistory(ctrl.signal)
+      .then((hist) => {
+        if (reqSeq !== chatSessionSeqRef.current) return;
+        setApiKeySet(hist.api_key_set);
+        if (hist.model) setChatModel(hist.model);
+        if (!chatSendingRef.current) setChatMessages(hist.messages || []);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const handleSendChat = useCallback(
+    async (question: string): Promise<boolean> => {
+      if (chatSending || !result) return false;
+      const reqSeq = chatSessionSeqRef.current;
+      chatAskAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      chatAskAbortRef.current = ctrl;
+      setChatSending(true);
+      setChatPendingQuestion(question);
+      setChatError(null);
+      try {
+        const res = await api.askChat({ question, mask_ip: maskIp }, ctrl.signal);
+        if (reqSeq !== chatSessionSeqRef.current) return false;
+        setChatMessages((prev) => [...prev, res.user_message, res.assistant_message]);
+        if (res.model) setChatModel(res.model);
+        setChatLastFailedQuestion(null);
+        return true;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return false;
+        if (reqSeq !== chatSessionSeqRef.current) return false;
+        const msg = err instanceof ApiError ? err.message : "AI 追问请求失败，请稍后重试";
+        setChatError(msg);
+        setChatLastFailedQuestion(question);
+        return false;
+      } finally {
+        if (reqSeq === chatSessionSeqRef.current) {
+          setChatSending(false);
+          setChatPendingQuestion(null);
+        }
+      }
+    },
+    [chatSending, result, maskIp],
+  );
+
+  const handleResetChat = useCallback(async () => {
+    invalidateChatSession();
+    try {
+      await api.resetChat();
+      notify("已清空本次诊断对话历史", "info");
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "清空对话失败", "error");
+    }
+  }, [invalidateChatSession, notify]);
+
+  const handleJumpEvidenceFromAssistant = useCallback(
+    (id: string) => {
+      setAssistantOpen(false);
+      handleJumpEvidence(id);
+    },
+    [handleJumpEvidence],
+  );
+
   const handleZoomImage = useCallback((src: string, title: string) => {
     setLightbox({ src, title });
   }, []);
@@ -605,6 +753,7 @@ export function App() {
                 onOpenReport={() => void handleOpenLocal("report")}
                 onOpenOutputDir={() => void handleOpenLocal("output_dir")}
                 onGoSettings={() => setNav("settings")}
+                onOpenAssistant={handleOpenAssistant}
                 onNotify={notify}
               />
             )}
@@ -622,6 +771,7 @@ export function App() {
             {nav === "charts" && (
               <ChartsTab
                 charts={result?.charts ?? []}
+                diagSeq={diagResultSeq}
                 onZoom={handleZoomImage}
                 onGoOverview={() => setNav("overview")}
                 onNotify={notify}
@@ -663,12 +813,10 @@ export function App() {
                 refreshSeq={decoderRefreshSeq}
                 mainPcapFiles={slots.pcap}
                 signalingOverview={result?.signaling_overview ?? null}
-                openingLegacy={openingDecoder}
                 onManualSelectPath={handleManualSelectDecoderPath}
                 onChangeAutoAccess={setDecoderAutoAccess}
                 onStartDecode={handleStartDecoderDecode}
                 onRunAccess={handleRunDecoderAccess}
-                onOpenLegacyDecoder={() => void handleOpenDecoder()}
                 onNotify={notify}
               />
             )}
@@ -705,11 +853,52 @@ export function App() {
           </div>
         )}
 
+        {result && !assistantOpen && (
+          <button
+            type="button"
+            onClick={handleOpenAssistant}
+            style={{ bottom: toasts.length > 0 ? 24 + toasts.length * 74 : 20 }}
+            title="向 AI 助手追问本次诊断结果"
+            aria-label="打开 AI 追问助手"
+            className="group fixed right-5 z-40 inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-white border border-[rgba(120,86,255,0.34)] text-[#3D2F7A] hover:bg-[#7856FF] hover:text-white hover:border-[#7856FF] shadow-[0_8px_24px_rgba(120,86,255,0.18)] text-[13px] font-bold whitespace-nowrap cursor-pointer transition-[bottom,background-color,color,border-color] duration-200 spring-press active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7856FF]/40"
+          >
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span>AI 追问</span>
+            {chatMessages.length > 0 && (
+              <span className="ml-0.5 px-1.5 py-0 rounded-full bg-[rgba(120,86,255,0.14)] group-hover:bg-white/20 text-[11px] font-bold tabular-nums">
+                {Math.floor(chatMessages.length / 2)}
+              </span>
+            )}
+          </button>
+        )}
+
+        <AiAssistantDrawer
+          open={assistantOpen && Boolean(result)}
+          messages={chatMessages}
+          sending={chatSending}
+          pendingQuestion={chatPendingQuestion}
+          error={chatError}
+          lastFailedQuestion={chatLastFailedQuestion}
+          apiKeySet={apiKeySet}
+          model={chatModel || result?.model || ""}
+          maskIp={maskIp}
+          evidenceIds={result?.evidences.map((e) => e.id) ?? []}
+          domainLabel={result?.root_cause_domain_label ?? ""}
+          onClose={() => setAssistantOpen(false)}
+          onSend={handleSendChat}
+          onReset={() => void handleResetChat()}
+          onDismissError={() => setChatError(null)}
+          onJumpEvidence={handleJumpEvidenceFromAssistant}
+          onGoSettings={() => setNav("settings")}
+          onNotify={notify}
+        />
+
         <Lightbox
           src={lightbox?.src ?? null}
           title={lightbox?.title ?? ""}
           onClose={() => setLightbox(null)}
         />
+        <GlobalContextMenu onNotify={notify} />
         <ToastContainer toasts={toasts} onDismiss={dismiss} />
       </div>
     </MotionConfig>

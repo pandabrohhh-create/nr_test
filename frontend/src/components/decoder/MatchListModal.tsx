@@ -25,7 +25,7 @@ export function FrameMatchListModal({
   onClose: () => void;
   onJumpFrame: (frame: number) => void;
   onOpenDetail: (frame: number) => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const handleCopyAll = async () => {
     const text = matches.map((r, i) => `${i + 1}. ${formatRowClipboard(r)}`).join("\n");
@@ -37,7 +37,7 @@ export function FrameMatchListModal({
     <Modal
       open={open}
       title={`全部匹配信令帧（共 ${matches.length} 条）`}
-      description={`关键词 “${query}” · 单击立即滚动定位至主表，双击直接打开 PDML 协议树`}
+      description={`关键词 “${query}” · 单击定位至主表，点击右侧图标直开 PDML 协议树`}
       widthClass="max-w-4xl"
       onClose={onClose}
       footer={
@@ -79,14 +79,9 @@ export function FrameMatchListModal({
                       onJumpFrame(fnum);
                       onClose();
                     }}
-                    onDoubleClick={() => {
-                      onJumpFrame(fnum);
-                      onOpenDetail(fnum);
-                      onClose();
-                    }}
                     className="h-[34px] hover:bg-[rgba(29,155,240,0.08)] cursor-pointer transition-colors"
                   >
-                    <td className="py-1.5 pl-3 pr-2 text-[#8B98A5] tabular-nums">{idx + 1}</td>
+                    <td className="py-1.5 pl-3 pr-2 text-[#64748B] tabular-nums">{idx + 1}</td>
                     <td className="py-1.5 px-2 font-mono-code font-semibold text-[#1A8CD8] tabular-nums">#{row.frame}</td>
                     <td className="py-1.5 px-2">
                       <Badge tone={protocolBadgeTone(row.protocol)} className="px-2 py-0 text-[11px]">
@@ -159,7 +154,7 @@ export function TreeMatchListModal({
   matches: TreeMatchRow[];
   onClose: () => void;
   onSelectNode: (index: number) => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const handleCopyAll = async () => {
     const text = matches.map((m, i) => `${i + 1}. ${m.path}`).join("\n");
@@ -197,7 +192,7 @@ export function TreeMatchListModal({
               }}
               className="flex items-start gap-2.5 px-3.5 py-2 hover:bg-[rgba(29,155,240,0.08)] cursor-pointer transition-colors group"
             >
-              <span className="text-[12px] text-[#8B98A5] tabular-nums w-7 shrink-0 pt-0.5">{idx + 1}</span>
+              <span className="text-[12px] text-[#64748B] tabular-nums w-7 shrink-0 pt-0.5">{idx + 1}</span>
               <div className="flex-1 min-w-0">
                 <div className="text-[12.5px] font-mono-code font-semibold text-[#0F1419] break-all">{m.label}</div>
                 <div className="text-[11.5px] font-mono-code text-[#536471] break-all mt-0.5">{m.path}</div>

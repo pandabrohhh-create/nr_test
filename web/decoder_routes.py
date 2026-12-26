@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .decoder_service import DecoderBusyError
+from .decoder_service import DecoderBusyError, DecoderStaleError
 from .routes import RouteResponse
 from .state import AppState
 
@@ -96,6 +96,8 @@ def handle_decoder_frame_detail(state: AppState, query: dict[str, list[str]]) ->
     include_raw = _parse_bool((query.get("include_raw") or ["0"])[0])
     try:
         res = state.decoder.get_frame_detail(int(raw_frame), include_raw=include_raw)
+    except DecoderStaleError as exc:
+        return _err(409, str(exc))
     except ValueError as exc:
         return _err(400, str(exc))
     except LookupError as exc:
@@ -140,8 +142,25 @@ def handle_decoder_export_csv(state: AppState, body: dict[str, Any]) -> RouteRes
     filters = body.get("filters")
     if filters is not None and not isinstance(filters, dict):
         return _err(400, "filters 必须是对象")
+    decode_gen = body.get("decode_gen")
+    if decode_gen is not None and (isinstance(decode_gen, bool) or not isinstance(decode_gen, int)):
+        return _err(400, "decode_gen 必须是整数")
+    row_indices = body.get("row_indices")
+    if row_indices is not None and not isinstance(row_indices, list):
+        return _err(400, "row_indices 必须是整数数组")
+    row_ranges = body.get("row_ranges")
+    if row_ranges is not None and not isinstance(row_ranges, list):
+        return _err(400, "row_ranges 必须是区间数组")
     try:
-        res = state.decoder.export_csv(target_path.strip(), filters=filters)
+        res = state.decoder.export_csv(
+            target_path.strip(),
+            filters=filters,
+            decode_gen=decode_gen,
+            row_indices=row_indices,
+            row_ranges=row_ranges,
+        )
+    except DecoderStaleError as exc:
+        return _err(409, str(exc))
     except ValueError as exc:
         return _err(400, str(exc))
     except OSError:

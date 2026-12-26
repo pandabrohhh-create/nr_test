@@ -10,6 +10,7 @@ from core.schemas import EvidenceItem, ModuleResult, Severity, SourceType, compa
 from core.time_align import order_rotated_log_files, parse_timestamp, to_local_str, to_utc_iso
 from ._common import DEFAULTS, save_plot
 from ._du_plot import _SEV_LABELS, _draw, render_du_release_chart
+from ._du_timeline import DuTimelineTracker, is_dl_sched_fail
 
 STAMP = re.compile(r"\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)\]")
 UE = re.compile(r"\b(?:rnti|ue_?id|ue)\s*[\[=:]\s*(\d+)", re.I)
@@ -22,7 +23,7 @@ FAIL = re.compile(r"\bRLF\b|maxRetx\b|(?:dl |ul )?harqFail\b", re.I)
 TIMEOUT = "RgSchLvl1InfStartInd handl timeout"
 BSR = re.compile(r"\bBSR\[(\d+)\]")
 RB = re.compile(r"\brbNum\[(\d+)\]")
-ACK = re.compile(r"\bucAckNack\[(0|1)\]")
+ACK = re.compile(r"\bucAckNack\[(0|1|2)\]")
 RADIO = ("rgSCHLvl1TomCrcInd", "rgSCHLvl1UtlDecUciHqInfo",
          "rgSCHLvl1TomDecCsiCriRiLiPmiCqi", "rgSCHSrsMgrHdlSrsInd")
 FIELD = re.compile(r"\b(iMcs|sinr|rsrp|ucAckNack|ta|dlCurrentBler|filter cqi|ri|SNR1|SNR2|numLyr)"
@@ -50,7 +51,7 @@ def debug_lines(file_paths, result):
     result.time_start_utc, result.time_end_utc = to_utc_iso(first), to_utc_iso(last)
 
 
-def record_error(groups, line, name, n, stamp, ue=None):
+def record_error(groups, line, name, n, stamp, ue=None, internal=False):
     site = re.search(r"\[([^\[\]]+:\d+)\]\[(?:ERR|WRN)\]", line)
     body = re.split(r"\[(?:ERR|WRN)\](?:\[CORE-\d+\])?", line)[-1].strip()
     app = re.search(r"\bAPP_UE_[A-Z0-9_]+", body)
@@ -62,6 +63,8 @@ def record_error(groups, line, name, n, stamp, ue=None):
                                         first_line=n, timestamp_utc=to_utc_iso(stamp), ues=set()))
     group["count"] += 1
     group.update(last_file=name, last_line=n)
+    if internal:
+        group["internal"] = True
     if ue is not None:
         group["ues"].add(ue)
 
@@ -93,19 +96,19 @@ def _air(samples, limits, release):
     for _, fields in samples:
         for key, value in fields.items():
             values[key].append(value)
-    ack = values["ucacknack"]
+    ack = [v for v in values["ucacknack"] if v in (0, 1)]
     bler = 100 * ack.count(0) / len(ack) if ack else None
     dl = max(values["dlcurrentbler"], default=None)
     low = min(values["sinr"], default=None)
     air = {key: fmean(values[key]) if values[key] else None
            for key in ("imcs", "sinr", "rsrp", "ta", "filter cqi", "ri", "snr1", "snr2", "numlyr")}
     air.update(ul_samples=len(ack), ul_bler_pct=bler, dl_bler_pct=dl, min_sinr_db=low,
-               outside_failures=len(values["failure"]))
+               outside_failures=len(values["failure"]), ul_dtx_count=values["ucacknack"].count(2))
     # 全窗统计供追溯；只用临近释放的采样判断恶化是否持续。
     cutoff = release - timedelta(seconds=1.5)
     tail = [(t, v) for t, v in samples if t >= cutoff]
     recent = [v for _, v in tail]
-    crc = [v["ucacknack"] for v in recent if "ucacknack" in v]
+    crc = [v["ucacknack"] for v in recent if v.get("ucacknack") in (0, 1)]
     sinr = [v["sinr"] for v in recent if "sinr" in v]
     dl_values = [v["dlcurrentbler"] for v in recent if "dlcurrentbler" in v]
     ul = 100 * crc.count(0) / len(crc) if crc else None
@@ -146,6 +149,44 @@ def _air(samples, limits, release):
     return air, level
 
 
+def _register_release(rnti, t, name, n, samples, summarize_tl, limits, generation,
+                      pending, releases, plot_samples, best, rank, extra=None):
+    generation[rnti] += 1
+    seq = generation[rnti]
+    air, level = _air(samples, limits, t)
+    tl = summarize_tl(air["recovered"], air["recent_samples"])
+    air.update(tl)
+    if tl["severe_timeline"] and not air["recovered"]:
+        air["sustained"] = True
+        air["late_evidence_state"] = "sustained_abnormal"
+        level = Severity.CRITICAL
+    elif air["sustained"]:
+        air["late_evidence_state"] = "sustained_abnormal"
+    elif tl.get("historical_drop_no_late") and not air["recovered"]:
+        if level in (Severity.INFO, Severity.NORMAL):
+            level = Severity.WARN
+    record = dict(file=name, line=n, timestamp_utc=to_utc_iso(t), rnti=rnti,
+                  release_seq=seq, cu_ue_id=None, severity=level, air=air,
+                  guard_noise_count=0, guard_noise_types={}, post_dtx_dl=0)
+    if extra:
+        record.update(extra)
+    record.update(pending.pop(rnti, {}))
+    releases[rnti, seq] = record
+    if any("sinr" in v or "imcs" in v or "ucacknack" in v for _, v in samples):
+        compact = [
+            (round((ts - t).total_seconds(), 4),
+             {k: v[k] for k in ("sinr", "imcs", "ucacknack") if k in v})
+            for ts, v in samples if any(k in v for k in ("sinr", "imcs", "ucacknack"))
+        ]
+        is_dropped = level in (Severity.CRITICAL, Severity.WARN) or bool(air.get("sustained"))
+        grp = "dropped" if is_dropped else "normal"
+        kind = "dropped_release" if is_dropped else "normal_release"
+        plot_samples[f"{rnti}#{seq}"] = (record, compact, len(plot_samples), grp, kind)
+        if best is None or rank[level] > rank[best[0]["severity"]]:
+            best = record, samples
+    return best
+
+
 def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResult:
     result = ModuleResult(SourceType.DU_DEBUG)
     limits = {**DEFAULTS, **(thresholds or {})}
@@ -161,10 +202,16 @@ def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResul
     best = None
     plot_samples: dict[str, tuple[dict, list, int, str, str]] = {}
     rank = {Severity.CRITICAL: 2, Severity.WARN: 1, Severity.NORMAL: 0, Severity.INFO: 0}
+    tracker = DuTimelineTracker(window_s=20.0)
     try:
         for name, n, stamp, line in debug_lines(file_paths, result):
             if "[ys_fapi_task.c:301]" in line or "[ys_fapi_task.c:304]" in line:
                 continue
+            rls_sig = tracker.feed_line(stamp, line)
+            if rls_sig < 0:
+                continue
+            if rls_sig > 0 and not releases:
+                tracker.snapshot_rls_candidate(rls_sig, name, n, stamp, history.get(rls_sig, ()), before)
             if "rgSCHSlctrUpdBsr" in line and (m := BSR.search(line)):
                 value = int(m[1])
                 bsr_n += 1
@@ -179,8 +226,9 @@ def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResul
                     rb_max = max(rb_max, value)
                     first_sample = first_sample or (name, n, stamp)
                 if m := ACK.search(line):
-                    crc_n += 1
-                    nack += m[1] == "0"
+                    if m[1] in ("0", "1"):
+                        crc_n += 1
+                        nack += m[1] == "0"
             if "ys_Fapi_UlmHdlRachInd" in line and (m := RACH.search(line)):
                 rach.append(dict(file=name, line=n, timestamp_utc=to_utc_iso(stamp),
                                  preamble_id=int(m[1]), ta=int(m[2])))
@@ -195,27 +243,14 @@ def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResul
                 continue
             if "handle_ue_ctx_rel_cmd" in line and (m := COMMAND.search(line)):
                 rnti, t = int(m[1]), parse_timestamp(stamp)
-                generation[rnti] += 1
-                seq = generation[rnti]
                 samples = [(ts, v) for ts, v in history.pop(rnti, ()) if t-before <= ts < t]
-                air, level = _air(samples, limits, t)
-                record = dict(file=name, line=n, timestamp_utc=to_utc_iso(t), rnti=rnti,
-                              release_seq=seq, cu_ue_id=None, severity=level, air=air,
-                              guard_noise_count=0, guard_noise_types={}, post_dtx_dl=0)
-                record.update(pending.pop(rnti, {}))
-                releases[rnti, seq] = record
-                if any("sinr" in v or "imcs" in v or "ucacknack" in v for _, v in samples):
-                    compact = [
-                        (round((ts - t).total_seconds(), 4),
-                         {k: v[k] for k in ("sinr", "imcs", "ucacknack") if k in v})
-                        for ts, v in samples if any(k in v for k in ("sinr", "imcs", "ucacknack"))
-                    ]
-                    is_dropped = level in (Severity.CRITICAL, Severity.WARN) or bool(air.get("sustained"))
-                    grp = "dropped" if is_dropped else "normal"
-                    kind = "dropped_release" if is_dropped else "normal_release"
-                    plot_samples[f"{rnti}#{seq}"] = (record, compact, len(plot_samples), grp, kind)
-                    if best is None or rank[level] > rank[best[0]["severity"]]:
-                        best = record, samples
+                best = _register_release(
+                    rnti, t, name, n, samples,
+                    lambda rec, rcnt, _r=rnti, _ts=t.timestamp(): tracker.summarize_for_release(
+                        _r, _ts, recovered=rec, recent_samples=rcnt),
+                    limits, generation, pending, releases, plot_samples, best, rank,
+                )
+                tracker.reset_ue(rnti)
                 continue
             if "EVT_APP_UE_REL_GUARD_TIMER2" in line and (m := UE.search(line)):
                 rnti = int(m[1])
@@ -266,13 +301,26 @@ def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResul
             # UE 删除锚点已在上面记录，不再重复生成错误组。
             if TIMEOUT in line or (error and "rgSCHLvl1CfgRgrUeDel" not in line
                                    and "[gnb_du_nrup_ue.cpp:295]" not in line):
-                record_error(errors, line, name, n, stamp, rnti)
+                record_error(errors, line, name, n, stamp, rnti, internal=is_dl_sched_fail(line))
+
+        if not releases and tracker.rls_candidates:
+            for cand in tracker.rls_candidates:
+                rnti, t = cand["rnti"], parse_timestamp(cand["stamp"])
+                best = _register_release(
+                    rnti, t, cand["file"], cand["line"], cand["samples"],
+                    lambda rec, rcnt, _c=cand: tracker.summarize_candidate(
+                        _c, recovered=rec, recent_samples=rcnt),
+                    limits, generation, pending, releases, plot_samples, best, rank,
+                    extra={"fallback_trigger": "rgSCHLvl1CmnAddUeToRlsList"},
+                )
+                history.pop(rnti, None)
 
         rows = list(releases.values())
         noise_count = sum(r["guard_noise_count"] for r in rows)
         post_dtx = sum(r["post_dtx_dl"] for r in rows)
         result.summary_metrics.update(post_dtx_dl=post_dtx, release_count=len(rows), releases=rows, rach=rach,
-                                      guard_noise_count=noise_count, outside_failures=failures)
+                                      guard_noise_count=noise_count, outside_failures=failures,
+                                      ul_dl_breakdown=tracker.global_breakdown())
         details = []
         for row in rows:
             stamp = row["timestamp_utc"]
@@ -290,6 +338,13 @@ def analyze_du_logs(file_paths, output_dir=None, thresholds=None) -> ModuleResul
                 facts.append(f"早期存在瞬时上行抖动，释放前链路已恢复正常，最后 1.5 秒上行误块率 {air['recent_ul_bler_pct']:.2f}%，最低 SINR {air['recent_min_sinr_db']:g} dB")
             elif air["sustained"]:
                 facts.append("释放前最后 1.5 秒无线链路持续异常")
+            elif air.get("historical_drop_no_late"):
+                if air.get("late_evidence_state") == "insufficient_late_samples":
+                    facts.append(f"释放前 20 秒窗内曾发生同 RB 功率突降，临近释放末段仅 {air['recent_samples']} 条采样不足以确认恢复")
+                else:
+                    facts.append("释放前 20 秒窗内曾发生同 RB 功率突降，但临近释放末段无空口采样")
+            if row["severity"] in (Severity.CRITICAL, Severity.WARN) and air.get("causal_summary"):
+                facts.append(f"上下行因果：{air['causal_summary']}")
             summary = (f"RNTI {row['rnti']} 第 {row['release_seq']} 次释放，"
                        f"CU UE ID {row['cu_ue_id'] if row['cu_ue_id'] is not None else '未知'}，"
                        f"前 {window:g} 秒 " + ("，".join(facts) or "未记录空口采样"))

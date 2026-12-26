@@ -49,7 +49,7 @@ export function PhyView({
   onChangeStream: (s: "流1" | "流2") => void;
   onRefreshStatus: () => Promise<void>;
   onZoomImage: (src: string, title: string) => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -277,26 +277,35 @@ export function PhyView({
       {status.has_result && currentStats ? (
         <StaggerSection index={2} className="space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <SegmentedControl
-              layoutId="phy-stream-seg"
-              value={stream}
-              onChange={onChangeStream}
-              options={[
-                { value: "流1", label: "流 1 频偏图" },
-                { value: "流2", label: stream2Label },
-              ]}
-            />
+            <div className="flex items-center gap-2 flex-wrap">
+              <SegmentedControl
+                layoutId="phy-stream-seg"
+                value={stream}
+                onChange={onChangeStream}
+                options={[
+                  { value: "流1", label: "流 1 频偏图" },
+                  { value: "流2", label: stream2Label },
+                ]}
+              />
+              {status.running ? (
+                <Badge tone="neutral">上一轮结果</Badge>
+              ) : status.error ? (
+                <span title={`下方图表仍属于上一次成功的日志：${status.source_name || "未知来源"}`}>
+                  <Badge tone="amber">上一轮结果 · {status.source_name || "未知来源"}</Badge>
+                </span>
+              ) : null}
+            </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <Button size="sm" variant="secondary" disabled={exporting} onClick={handleSaveCurrent}>
+              <Button size="sm" variant="secondary" disabled={exporting || status.running} onClick={handleSaveCurrent}>
                 <Download className="h-3.5 w-3.5" />
                 保存当前图片
               </Button>
-              <Button size="sm" variant="secondary" disabled={exporting} onClick={handleExportAll}>
+              <Button size="sm" variant="secondary" disabled={exporting || status.running} onClick={handleExportAll}>
                 <FolderOutput className="h-3.5 w-3.5" />
                 导出全部 6 件套
               </Button>
-              <Button size="sm" variant="secondary" disabled={!chartId || imgLoading} onClick={handleOpenExternal}>
+              <Button size="sm" variant="secondary" disabled={!chartId || imgLoading || status.running} onClick={handleOpenExternal}>
                 <ExternalLink className="h-3.5 w-3.5" />
                 外部看大图
               </Button>

@@ -256,6 +256,7 @@ export function OverviewTab({
   onOpenReport,
   onOpenOutputDir,
   onGoSettings,
+  onOpenAssistant,
   onNotify,
 }: {
   slots: SlotPaths;
@@ -280,7 +281,8 @@ export function OverviewTab({
   onOpenReport: () => void;
   onOpenOutputDir: () => void;
   onGoSettings: () => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onOpenAssistant: () => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const [pasteSlot, setPasteSlot] = useState<UiSlotKey | null>(null);
   const [importing, setImporting] = useState(false);
@@ -588,7 +590,17 @@ export function OverviewTab({
                   className="h-full rounded-full bg-[#1D9BF0]"
                 />
               </div>
-              <CitationPills ids={result.verdict_citations} onJump={onJumpEvidence} />
+              <div className="flex items-center justify-between gap-2.5 flex-wrap pt-0.5">
+                <CitationPills ids={result.verdict_citations} onJump={onJumpEvidence} inline />
+                <button
+                  type="button"
+                  onClick={onOpenAssistant}
+                  className="ml-auto inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[rgba(120,86,255,0.10)] border border-[rgba(120,86,255,0.28)] text-[#3D2F7A] hover:bg-[#7856FF] hover:text-white hover:border-[#7856FF] text-[12.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors duration-[160ms] spring-press active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7856FF]/40"
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                  向 AI 追问本次诊断
+                </button>
+              </div>
             </Card>
           </StaggerSection>
 

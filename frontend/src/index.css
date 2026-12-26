@@ -65,6 +65,20 @@
   background: linear-gradient(180deg, #f4faff 0%, #ffffff 48%);
 }
 
+@keyframes progress-flow {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.progress-flow-bar {
+  width: 34%;
+  animation: progress-flow 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;

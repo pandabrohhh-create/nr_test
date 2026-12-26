@@ -63,7 +63,7 @@ dialog button{font-size:18px;line-height:1;padding:5px 11px}
 .group{padding:12px 16px;border:1px solid #E6EBEE;border-left:4px solid #8B98A5;background:#F7F9F9;border-radius:14px}
 .joint{border-color:rgba(29,155,240,.24);border-left-color:#1D9BF0;background:rgba(29,155,240,.05)}.group+.group{margin-top:10px}.group p,details{margin-top:6px}
 summary{cursor:pointer;font-weight:600;color:#1A8CD8}.filters{gap:7px;margin:12px 0}.filters button{font-size:12.5px}.table{overflow:auto;border:1px solid #E6EBEE;border-radius:14px}
-table{width:100%;min-width:960px;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:13px;background:#FFFFFF}
+table{width:100%;min-width:860px;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:13px;background:#FFFFFF}
 th,td{padding:10px 8px;border-bottom:1px solid #EFF3F4}th{background:#F7F9F9;color:#536471;font-weight:700}
 th:nth-child(1){width:5.5%}th:nth-child(2){width:9.5%}th:nth-child(3){width:8.5%}th:nth-child(4){width:12%}th:last-child{width:35%}
 td:first-child{font-variant-numeric:tabular-nums}td time{font:12px Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}tr:hover{background:#F7F9F9}
@@ -73,8 +73,8 @@ td:first-child{font-variant-numeric:tabular-nums}td time{font:12px Consolas,mono
 .flash{animation:focusRow 2.2s ease-out}@keyframes focusRow{0%,45%{background:rgba(245,166,35,.26)}100%{background:transparent}}
 @media(max-width:1000px){.kpis{grid-template-columns:1fr 1fr}.card{padding:16px}}
 @media(max-width:740px){.plots{grid-template-columns:1fr}.meta{gap:8px}.kpis{gap:8px}.value{font-size:20px}.kpi{padding:12px}.zoom img{height:auto}}
-@media print{button:not(.zoom),dialog{display:none}.table{overflow:visible}table{min-width:0;font-size:10px}
-figure,tr,.issue{break-inside:avoid}body{background:#FFFFFF;print-color-adjust:exact}}
+@media print{button:not(.zoom),dialog,.cap small{display:none}.table{overflow:visible}table{min-width:0;font-size:10px}
+.chips{flex-wrap:wrap;overflow:visible}figure,tr,.issue{break-inside:avoid}body{background:#FFFFFF;print-color-adjust:exact}}
 """
 
 SCRIPT = """

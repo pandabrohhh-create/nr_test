@@ -118,7 +118,7 @@ export function SlotGrid({
                   <span className="text-[14px] font-bold text-[#0F1419] whitespace-nowrap">
                     {meta.title}
                   </span>
-                  <span className="text-[12px] text-[#8B98A5] truncate">{meta.hint}</span>
+                  <span className="text-[12px] text-[#64748B] truncate">{meta.hint}</span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {meta.key === "cu" && ready && (
@@ -127,6 +127,18 @@ export function SlotGrid({
                     </span>
                   )}
                   <Badge tone={badgeTone}>{badgeText}</Badge>
+                  {meta.key === "pcap" && (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={locked}
+                      onClick={onOpenDecoder}
+                      title="进入信令解码器工作区"
+                    >
+                      <Radio className="h-3.5 w-3.5 text-[#1D9BF0]" />
+                      详细解码
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -135,7 +147,7 @@ export function SlotGrid({
                   title={fullTooltip}
                   className={cn(
                     "text-[12.5px] truncate min-w-0 flex-1 tabular-nums",
-                    ready ? "text-[#0F1419] font-medium" : "text-[#8B98A5]",
+                    ready ? "text-[#0F1419] font-medium" : "text-[#64748B]",
                   )}
                 >
                   {files.length > 1 ? `${files.length} 份 · ${firstCaption}` : firstCaption}
@@ -158,18 +170,6 @@ export function SlotGrid({
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
-                  {meta.key === "pcap" && (
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      disabled={locked}
-                      onClick={onOpenDecoder}
-                      title="启动专业信令解码器"
-                    >
-                      <Radio className="h-3.5 w-3.5 text-[#1D9BF0]" />
-                      详细解码
-                    </Button>
-                  )}
                 </div>
               </div>
             </div>

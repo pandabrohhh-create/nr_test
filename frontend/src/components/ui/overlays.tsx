@@ -3,6 +3,29 @@ import { AnimatePresence, motion } from "motion/react";
 import { AlertCircle, CheckCircle2, Info, Maximize2, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { Button, SPRING_OVERLAY, cn } from "./primitives";
 
+// 模块级轻量浮层栈：保证多浮层叠加时 Esc 仅关闭栈顶，并支持外部探测活跃浮层
+let overlaySeq = 0;
+const overlayStack: number[] = [];
+
+export function pushOverlay(): number {
+  const id = ++overlaySeq;
+  overlayStack.push(id);
+  return id;
+}
+
+export function popOverlay(id: number): void {
+  const idx = overlayStack.lastIndexOf(id);
+  if (idx >= 0) overlayStack.splice(idx, 1);
+}
+
+export function isTopOverlay(id: number): boolean {
+  return overlayStack.length > 0 && overlayStack[overlayStack.length - 1] === id;
+}
+
+export function hasOpenOverlay(): boolean {
+  return overlayStack.length > 0;
+}
+
 export interface ToastItem {
   id: number;
   tone: "info" | "success" | "warn" | "error";
@@ -12,19 +35,38 @@ export interface ToastItem {
 export function useToasts() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const seq = useRef(0);
+  const timersRef = useRef<Map<number, number>>(new Map());
 
   const dismiss = useCallback((id: number) => {
+    const tid = timersRef.current.get(id);
+    if (tid !== undefined) {
+      window.clearTimeout(tid);
+      timersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const push = useCallback(
-    (message: string, tone: ToastItem["tone"] = "info", durationMs = 3600) => {
+    (message: string, tone: ToastItem["tone"] = "info", durationMs?: number) => {
       const id = ++seq.current;
+      const ttl = durationMs ?? (tone === "error" ? 5500 : 3600);
       setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
-      window.setTimeout(() => dismiss(id), durationMs);
+      const tid = window.setTimeout(() => {
+        timersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, ttl);
+      timersRef.current.set(id, tid);
     },
-    [dismiss],
+    [],
   );
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      timers.forEach((tid) => window.clearTimeout(tid));
+      timers.clear();
+    };
+  }, []);
 
   return { toasts, push, dismiss };
 }
@@ -44,7 +86,11 @@ export function ToastContainer({
   onDismiss: (id: number) => void;
 }) {
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2.5 pointer-events-none max-w-sm">
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-5 right-5 z-50 flex flex-col gap-2.5 pointer-events-none max-w-sm"
+    >
       <AnimatePresence>
         {toasts.map((t) => (
           <motion.div
@@ -67,7 +113,7 @@ export function ToastContainer({
               type="button"
               aria-label="关闭提示"
               onClick={() => onDismiss(t.id)}
-              className="text-[#8B98A5] hover:text-[#0F1419] cursor-pointer spring-press active:scale-90"
+              className="text-[#64748B] hover:text-[#0F1419] cursor-pointer spring-press active:scale-90"
             >
               <X className="h-4 w-4" />
             </button>
@@ -95,13 +141,32 @@ export function Modal({
   footer?: ReactNode;
   widthClass?: string;
 }) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    const oid = pushOverlay();
+    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    window.requestAnimationFrame(() => {
+      dialogRef.current?.focus({ preventScroll: true });
+    });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && isTopOverlay(oid)) {
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      popOverlay(oid);
+      const prev = triggerRef.current;
+      triggerRef.current = null;
+      if (prev && prev.isConnected) {
+        window.requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+      }
+    };
   }, [open, onClose]);
 
   return (
@@ -118,6 +183,8 @@ export function Modal({
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1419]/35 p-4"
         >
           <motion.div
+            ref={dialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label={title}
@@ -126,12 +193,12 @@ export function Modal({
             exit={{ opacity: 0, scale: 0.94, y: 10 }}
             transition={SPRING_OVERLAY}
             className={cn(
-              "w-full bg-white border border-[#E6EBEE] rounded-[22px] shadow-[0_16px_42px_rgba(15,20,25,0.14)] overflow-hidden",
+              "w-full max-h-[calc(100dvh-32px)] flex flex-col bg-white border border-[#E6EBEE] rounded-[22px] shadow-[0_16px_42px_rgba(15,20,25,0.14)] overflow-hidden focus:outline-none",
               widthClass,
             )}
           >
-            <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[#EFF3F4]">
-              <div>
+            <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[#EFF3F4] shrink-0">
+              <div className="min-w-0">
                 <h3 className="text-[16px] font-bold text-[#0F1419]">{title}</h3>
                 {description && <p className="text-[13px] text-[#536471] mt-0.5">{description}</p>}
               </div>
@@ -139,14 +206,14 @@ export function Modal({
                 type="button"
                 aria-label="关闭窗口"
                 onClick={onClose}
-                className="p-1.5 rounded-full text-[#536471] hover:bg-[#F0F3F4] hover:text-[#0F1419] cursor-pointer spring-press active:scale-90"
+                className="p-1.5 rounded-full text-[#536471] hover:bg-[#F0F3F4] hover:text-[#0F1419] cursor-pointer spring-press active:scale-90 shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-5">{children}</div>
+            <div className="p-5 overflow-y-auto min-h-0 flex-1">{children}</div>
             {footer && (
-              <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 bg-[#F7F9F9] border-t border-[#EFF3F4]">
+              <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 bg-[#F7F9F9] border-t border-[#EFF3F4] shrink-0">
                 {footer}
               </div>
             )}
@@ -235,6 +302,8 @@ export function Lightbox({
   const dragStartRef = useRef<{ px: number; py: number; ox: number; oy: number } | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   const clampScale = (next: number) => Math.min(6, Math.max(0.5, +next.toFixed(2)));
 
@@ -272,14 +341,31 @@ export function Lightbox({
     setDragging(false);
     dragStartRef.current = null;
     if (!src) return;
+    const oid = pushOverlay();
+    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    window.requestAnimationFrame(() => {
+      dialogRef.current?.focus({ preventScroll: true });
+    });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (!isTopOverlay(oid)) return;
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
       if (e.key === "+" || e.key === "=") stepScale(0.25);
       if (e.key === "-") stepScale(-0.25);
       if (e.key === "0") resetFit();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      popOverlay(oid);
+      const prev = triggerRef.current;
+      triggerRef.current = null;
+      if (prev && prev.isConnected) {
+        window.requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+      }
+    };
   }, [src, onClose, stepScale, resetFit]);
 
   const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
@@ -335,11 +421,16 @@ export function Lightbox({
           className="fixed inset-0 z-50 flex flex-col bg-[#0F1419]/75 p-5"
         >
           <motion.div
+            ref={dialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={title}
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={SPRING_OVERLAY}
-            className="flex-1 min-h-0 flex flex-col rounded-[22px] overflow-hidden border border-[#E6EBEE] bg-white shadow-[0_20px_56px_rgba(15,20,25,0.22)]"
+            className="flex-1 min-h-0 flex flex-col rounded-[22px] overflow-hidden border border-[#E6EBEE] bg-white shadow-[0_20px_56px_rgba(15,20,25,0.22)] focus:outline-none"
           >
             <div className="flex items-center justify-between gap-3 bg-white border-b border-[#E6EBEE] px-5 py-3 shrink-0">
               <span className="text-[14px] font-bold text-[#0F1419] truncate">{title}</span>

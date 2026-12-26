@@ -1,5 +1,5 @@
-import { type FormEvent, useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Copy, KeyRound, Loader2, Save, Sparkles } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { AlertCircle, AlertTriangle, CheckCircle2, Copy, KeyRound, Loader2, RefreshCw, Save, Sparkles } from "lucide-react";
 import { ApiError, api } from "../../api/client";
 import type { AiMeta } from "../../api/types";
 import { Badge, Button, Card, StaggerSection, copyText } from "../ui/primitives";
@@ -17,7 +17,7 @@ export function SettingsView({
 }: {
   aiMeta: AiMeta | null;
   onApiKeyStatusChange: (isSet: boolean) => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const [baseUrl, setBaseUrl] = useState("");
   const [model, setModel] = useState("");
@@ -26,12 +26,14 @@ export function SettingsView({
   const [apiKeyMasked, setApiKeyMasked] = useState("");
   const [overridden, setOverridden] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedTip, setSavedTip] = useState(false);
 
-  useEffect(() => {
+  const loadSettings = useCallback(() => {
     let alive = true;
     setLoading(true);
+    setLoadError(null);
     api
       .getSettings()
       .then((cfg) => {
@@ -44,7 +46,9 @@ export function SettingsView({
       })
       .catch((err) => {
         if (!alive) return;
-        onNotify(err instanceof ApiError ? err.message : "加载 AI 设置失败", "error");
+        const msg = err instanceof ApiError ? err.message : "加载 AI 设置失败";
+        setLoadError(msg);
+        onNotify(msg, "error");
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -54,8 +58,11 @@ export function SettingsView({
     };
   }, [onApiKeyStatusChange, onNotify]);
 
+  useEffect(() => loadSettings(), [loadSettings]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (loadError) return;
     const url = baseUrl.trim();
     const mdl = model.trim();
     if (!url.startsWith("https://")) {
@@ -113,6 +120,17 @@ export function SettingsView({
               <Loader2 className="h-4 w-4 animate-spin text-[#1D9BF0]" />
               正在读取当前脱敏配置…
             </div>
+          ) : loadError ? (
+            <div className="py-6 flex flex-col items-center gap-3 text-center">
+              <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-[14px] bg-[rgba(249,24,128,0.10)] border border-[rgba(249,24,128,0.22)] text-[13px] text-[#C4006B] font-medium">
+                <AlertCircle className="h-4 w-4 text-[#F91880] shrink-0" />
+                配置读取失败（已锁定保存防止覆盖本机配置）：{loadError}
+              </div>
+              <Button size="sm" variant="primary" onClick={() => loadSettings()}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                重试加载
+              </Button>
+            </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -124,7 +142,10 @@ export function SettingsView({
                     type="url"
                     required
                     value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
+                    onChange={(e) => {
+                      setBaseUrl(e.target.value);
+                      setSavedTip(false);
+                    }}
                     placeholder="https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1"
                     className="h-10 w-full rounded-[14px] border border-[#E6EBEE] bg-[#F7F9F9] px-3.5 text-[13px] font-mono-code text-[#0F1419] placeholder:text-[#8B98A5] focus:bg-white focus:border-[#1D9BF0] focus:outline-none focus:ring-2 focus:ring-[#1D9BF0]/20 transition-colors"
                   />
@@ -136,7 +157,10 @@ export function SettingsView({
                     type="text"
                     required
                     value={model}
-                    onChange={(e) => setModel(e.target.value)}
+                    onChange={(e) => {
+                      setModel(e.target.value);
+                      setSavedTip(false);
+                    }}
                     placeholder="例如：qwen4-35b"
                     className="h-10 w-full rounded-[14px] border border-[#E6EBEE] bg-[#F7F9F9] px-3.5 text-[13px] font-mono-code text-[#0F1419] placeholder:text-[#8B98A5] focus:bg-white focus:border-[#1D9BF0] focus:outline-none focus:ring-2 focus:ring-[#1D9BF0]/20 transition-colors"
                   />
@@ -161,8 +185,11 @@ export function SettingsView({
                   type="password"
                   autoComplete="new-password"
                   value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder={apiKeySet ? `${apiKeyMasked}（已配置，留空保持不变）` : "输入新 API 密钥"}
+                  onChange={(e) => {
+                    setApiKeyInput(e.target.value);
+                    setSavedTip(false);
+                  }}
+                  placeholder={apiKeySet ? "留空保持当前已保存密钥不变" : "输入新 API 密钥"}
                   className="h-10 w-full rounded-[14px] border border-[#E6EBEE] bg-[#F7F9F9] px-3.5 text-[13px] font-mono-code text-[#0F1419] placeholder:text-[#8B98A5] focus:bg-white focus:border-[#1D9BF0] focus:outline-none focus:ring-2 focus:ring-[#1D9BF0]/20 transition-colors"
                 />
                 <span className="text-[12px] text-[#536471]">
@@ -181,7 +208,7 @@ export function SettingsView({
               )}
 
               <div className="flex items-center gap-3 pt-1">
-                <Button type="submit" variant="primary" size="md" disabled={saving}>
+                <Button type="submit" variant="primary" size="md" disabled={saving || Boolean(loadError)}>
                   {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                   保存至本地配置
                 </Button>

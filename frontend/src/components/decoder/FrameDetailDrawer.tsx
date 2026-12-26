@@ -7,6 +7,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  CornerDownRight,
   FileCode2,
   List,
   Loader2,
@@ -16,12 +17,13 @@ import {
 } from "lucide-react";
 import { ApiError, api } from "../../api/client";
 import type { DecoderFrameDetailResponse, DecoderTreeNode } from "../../api/types";
+import { ContextMenu, type ContextMenuState } from "../ui/ContextMenu";
+import { isTopOverlay, popOverlay, pushOverlay } from "../ui/overlays";
 import { Badge, Button, SPRING_OVERLAY, SegmentedControl, cn, copyText } from "../ui/primitives";
 import { TreeMatchListModal, type TreeMatchRow } from "./MatchListModal";
 
-const DEFAULT_WIDTH = 1200;
+const DEFAULT_WIDTH = 1180;
 const MIN_WIDTH = 520;
-const MAX_WIDTH = 1600;
 const TREE_ROW_HEIGHT = 28;
 const TREE_OVERSCAN = 15;
 
@@ -88,7 +90,7 @@ export function FrameDetailDrawer({
 }: {
   frame: number | null;
   onClose: () => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [tab, setTab] = useState<"tree" | "raw">("tree");
@@ -101,6 +103,7 @@ export function FrameDetailDrawer({
   const [query, setQuery] = useState("");
   const [matchCursor, setMatchCursor] = useState(0);
   const [matchModalOpen, setMatchModalOpen] = useState(false);
+  const [nodeMenu, setNodeMenu] = useState<ContextMenuState | null>(null);
 
   const [treeScrollTop, setTreeScrollTop] = useState(0);
   const [treeViewportH, setTreeViewportH] = useState(460);
@@ -110,6 +113,8 @@ export function FrameDetailDrawer({
   const spinnerTimerRef = useRef<number | null>(null);
   const treeScrollRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollNodeIdRef = useRef<string | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   const clearSpinnerTimer = () => {
     if (spinnerTimerRef.current !== null) {
@@ -128,10 +133,11 @@ export function FrameDetailDrawer({
     if (includeRaw) {
       setRawLoading(true);
     } else {
+      // 切到新帧立即清空旧树避免残影，仍保留 150ms 延迟展示转圈防闪烁
+      setDetail(null);
       setLoading(true);
       setShowSpinner(false);
       setError(null);
-      // 150ms 延迟展示转圈：缓存命中（< 50ms）零闪烁直接出树
       spinnerTimerRef.current = window.setTimeout(() => {
         if (reqId === reqIdRef.current) setShowSpinner(true);
       }, 150);
@@ -165,6 +171,7 @@ export function FrameDetailDrawer({
   }, []);
 
   useEffect(() => {
+    setNodeMenu(null);
     if (frame === null) {
       abortRef.current?.abort();
       clearSpinnerTimer();
@@ -180,12 +187,37 @@ export function FrameDetailDrawer({
 
   useEffect(() => {
     if (frame === null) return;
+    const oid = pushOverlay();
+    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    window.requestAnimationFrame(() => {
+      drawerRef.current?.focus({ preventScroll: true });
+    });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !matchModalOpen) onClose();
+      if (e.key === "Escape" && isTopOverlay(oid)) {
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [frame, matchModalOpen, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      popOverlay(oid);
+      const prev = triggerRef.current;
+      triggerRef.current = null;
+      if (prev && prev.isConnected) {
+        window.requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+      }
+    };
+  }, [frame, onClose]);
+
+  useEffect(() => {
+    const onWinResize = () => {
+      const maxW = Math.max(MIN_WIDTH, window.innerWidth - 80);
+      setWidth((prev) => Math.min(prev, maxW));
+    };
+    window.addEventListener("resize", onWinResize);
+    return () => window.removeEventListener("resize", onWinResize);
+  }, []);
 
   // 监测协议树滚动容器可视高度
   useEffect(() => {
@@ -234,27 +266,39 @@ export function FrameDetailDrawer({
       const clamped = ((cursorIdx % matchedItems.length) + matchedItems.length) % matchedItems.length;
       setMatchCursor(clamped);
       const target = matchedItems[clamped];
-      pendingScrollNodeIdRef.current = target.node.id;
-      if (target.parentIds.length > 0) {
-        setOpenIds((prev) => {
-          const next = new Set(prev);
-          target.parentIds.forEach((pid) => next.add(pid));
-          return next;
-        });
+      const allParentsOpen = target.parentIds.every((pid) => openIds.has(pid));
+      if (allParentsOpen) {
+        pendingScrollNodeIdRef.current = null;
+        const visIdx = visibleItems.findIndex((i) => i.node.id === target.node.id);
+        const el = treeScrollRef.current;
+        if (visIdx >= 0 && el) {
+          const nextTop = Math.max(0, visIdx * TREE_ROW_HEIGHT - el.clientHeight / 2 + TREE_ROW_HEIGHT / 2);
+          el.scrollTop = nextTop;
+          setTreeScrollTop(nextTop);
+        }
+        return;
       }
+      pendingScrollNodeIdRef.current = target.node.id;
+      setOpenIds((prev) => {
+        const next = new Set(prev);
+        target.parentIds.forEach((pid) => next.add(pid));
+        return next;
+      });
     },
-    [matchedItems],
+    [matchedItems, openIds, visibleItems],
   );
 
-  // 搜索变化时自动定位首个匹配
+  // 搜索关键字变化时自动定位首个匹配（不随 openIds 重复重置游标）
+  const focusMatchRef = useRef(focusMatchAt);
+  focusMatchRef.current = focusMatchAt;
   useEffect(() => {
     if (!kw || matchedItems.length === 0) {
       setMatchCursor(0);
       pendingScrollNodeIdRef.current = null;
       return;
     }
-    focusMatchAt(0);
-  }, [kw, matchedItems.length, focusMatchAt]);
+    focusMatchRef.current(0);
+  }, [kw, matchedItems.length]);
 
   // 祖先展开后将目标节点滚到虚拟列表视口居中
   useEffect(() => {
@@ -311,7 +355,8 @@ export function FrameDetailDrawer({
     document.body.style.userSelect = "none";
     const onMove = (ev: PointerEvent) => {
       const dx = startX - ev.clientX;
-      setWidth(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(startW + dx))));
+      const maxW = Math.max(MIN_WIDTH, window.innerWidth - 80);
+      setWidth(Math.min(maxW, Math.max(MIN_WIDTH, Math.round(startW + dx))));
     };
     const onUp = () => {
       document.body.style.userSelect = prevSel;
@@ -355,23 +400,26 @@ export function FrameDetailDrawer({
           className="fixed inset-0 z-40 flex justify-end bg-[#0F1419]/24"
         >
           <motion.aside
+            ref={drawerRef}
+            tabIndex={-1}
             role="dialog"
+            aria-modal="true"
             aria-label={`第 ${frame} 帧协议树详情`}
             initial={{ x: 40, opacity: 0.6 }}
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: 40, opacity: 0 }}
             transition={SPRING_OVERLAY}
             style={{ width: `min(94vw, ${width}px)` }}
-            className="relative h-full max-w-full min-w-0 overflow-hidden bg-white border-l border-[#E6EBEE] shadow-[-12px_0_36px_rgba(15,20,25,0.12)] flex flex-col"
+            className="relative h-full max-w-full min-w-0 overflow-hidden bg-white border-l border-[#E6EBEE] shadow-[-12px_0_36px_rgba(15,20,25,0.12)] flex flex-col focus:outline-none"
           >
-            {/* 左侧拖拽调宽手柄 */}
+            {/* 左侧拖拽调宽手柄（贴内缘放置防止被 overflow-hidden 截半） */}
             <div
               onPointerDown={startResize}
               onDoubleClick={() => setWidth(DEFAULT_WIDTH)}
               title="拖动调整抽屉宽度，双击恢复最宽默认"
-              className="absolute inset-y-0 left-0 w-2 -ml-1 cursor-col-resize z-20 group"
+              className="absolute inset-y-0 left-0 w-2.5 cursor-col-resize z-20 group"
             >
-              <div className="h-full w-[2px] mx-auto bg-transparent group-hover:bg-[#1D9BF0] transition-colors" />
+              <div className="h-full w-[2px] ml-0.5 bg-transparent group-hover:bg-[#1D9BF0] transition-colors" />
             </div>
 
             {/* 抽屉头（min-w-0 防右侧按钮裁切） */}
@@ -386,7 +434,7 @@ export function FrameDetailDrawer({
                     </Badge>
                   )}
                   {detail && (
-                    <span className="text-[11.5px] text-[#8B98A5] tabular-nums">{flatItems.length} 节点</span>
+                    <span className="text-[11.5px] text-[#64748B] tabular-nums">{flatItems.length} 节点</span>
                   )}
                 </div>
                 <p className="text-[12.5px] text-[#536471] truncate mt-0.5" title={detail?.msg_types || detail?.row_meta?.message || ""}>
@@ -467,7 +515,7 @@ export function FrameDetailDrawer({
             {tab === "tree" && detail && (
               <div className="px-5 py-2 border-b border-[#EFF3F4] flex items-center gap-2 flex-wrap shrink-0 bg-white min-w-0">
                 <div className="relative flex-1 min-w-[200px]">
-                  <Search className="h-3.5 w-3.5 text-[#8B98A5] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="h-3.5 w-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={query}
@@ -483,7 +531,7 @@ export function FrameDetailDrawer({
                       type="button"
                       aria-label="清空协议树搜索"
                       onClick={() => setQuery("")}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8B98A5] hover:text-[#0F1419] cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F1419] cursor-pointer"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -540,6 +588,49 @@ export function FrameDetailDrawer({
                       <div
                         key={item.node.id}
                         style={{ paddingLeft: `${item.depth * 16 + 6}px`, height: TREE_ROW_HEIGHT }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const branchIds = hasKids ? collectSubtreeBranchIds(item.node) : [];
+                          const allSubOpen = hasKids && branchIds.every((id) => openIds.has(id));
+                          setNodeMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            items: [
+                              {
+                                id: "tree-copy-label",
+                                label: "复制节点文本",
+                                icon: <Copy className="h-3.5 w-3.5" />,
+                                onSelect: () => void handleCopy(item.node.label, "节点文本"),
+                              },
+                              {
+                                id: "tree-copy-path",
+                                label: "复制完整路径",
+                                icon: <CornerDownRight className="h-3.5 w-3.5" />,
+                                onSelect: () => void handleCopy(item.path, "层级路径"),
+                              },
+                              {
+                                id: "tree-copy-subtree",
+                                label: "复制节点及全部子节点",
+                                icon: <TreePine className="h-3.5 w-3.5" />,
+                                disabled: !hasKids,
+                                onSelect: () => void handleCopy(formatSubtreeText(item.node), "子树文本"),
+                              },
+                              {
+                                id: "tree-toggle-subtree",
+                                label: allSubOpen ? "折叠该子树" : "展开该子树",
+                                icon: allSubOpen ? (
+                                  <ChevronsDownUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronsUpDown className="h-3.5 w-3.5" />
+                                ),
+                                dividerBefore: true,
+                                disabled: !hasKids,
+                                onSelect: () => toggleSubtree(item.node),
+                              },
+                            ],
+                          });
+                        }}
                         className={cn(
                           "group flex items-center gap-1 pr-3 rounded-[8px] whitespace-nowrap",
                           isActiveMatch
@@ -621,13 +712,15 @@ export function FrameDetailDrawer({
                     正在拉取原始报文…
                   </div>
                 ) : (
-                  <pre className="p-3.5 rounded-[14px] bg-[#F7F9F9] border border-[#E6EBEE] font-mono-code text-[12px] text-[#0F1419] leading-5 overflow-x-auto whitespace-pre-wrap break-all">
+                  <pre className="p-3.5 rounded-[14px] bg-[#F7F9F9] border border-[#E6EBEE] font-mono-code text-[12px] text-[#0F1419] leading-5 overflow-x-auto whitespace-pre">
                     {rawText || "（该帧暂无原始报文数据）"}
                   </pre>
                 )
               )}
             </div>
           </motion.aside>
+
+          <ContextMenu menu={nodeMenu} onClose={() => setNodeMenu(null)} />
 
           <TreeMatchListModal
             open={matchModalOpen}

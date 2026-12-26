@@ -1,6 +1,5 @@
 """独立专项工具运行器：PHY 频偏子进程、Ping CDF 分析与无头信令解码启动器。"""
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +15,8 @@ from ui.phy_tool_window import (
     format_metrics,
     run_phy_script,
 )
+
+from .export_guard import atomic_copy_file, validate_export_target
 
 DECODER_PATH = Path(__file__).resolve().parents[1] / "tools" / "cpcs_cdl" / "5G信令解码工具.py"
 DECODER_BOOT = """
@@ -36,9 +37,9 @@ class ToolBusyError(RuntimeError):
     """独立工具已有任务在运行时的互斥异常。"""
 
 
-def _stop_proc(proc: subprocess.Popen | None) -> None:
+def _stop_proc(proc: subprocess.Popen | None) -> bool:
     if not proc or proc.poll() is not None:
-        return
+        return True
     try:
         proc.terminate()
         proc.wait(timeout=2)
@@ -46,10 +47,14 @@ def _stop_proc(proc: subprocess.Popen | None) -> None:
         try:
             proc.kill()
             proc.wait(timeout=2)
-        except OSError:
+        except (subprocess.TimeoutExpired, OSError):
             pass
     except OSError:
         pass
+    try:
+        return proc.poll() is not None
+    except OSError:
+        return True
 
 
 def _cleanup_dir(temp_dir: tempfile.TemporaryDirectory | None) -> None:
@@ -78,11 +83,22 @@ class ToolsRunner:
         self._phy_cancel = threading.Event()
         self._phy_thread: threading.Thread | None = None
         self._phy_source_log: str | None = None
+        self._phy_pending_log: str | None = None
         self._phy_result: dict[str, Any] | None = None
         self._phy_error: dict[str, Any] | None = None
         self._phy_charts: dict[str, str] = {}
         self._ping_seq = 0
         self._ping_latest: dict[str, Any] | None = None
+
+    def get_protected_paths(self) -> list[str]:
+        with self._lock:
+            out: list[str] = []
+            for p in (self._phy_source_log, self._phy_pending_log):
+                if p:
+                    out.append(p)
+            if self._ping_latest and self._ping_latest.get("source_log"):
+                out.append(str(self._ping_latest["source_log"]))
+            return out
 
     def run_phy(self, log_path: str, *, script_path: str | Path | None = None, timeout: int = 90) -> dict[str, Any]:
         log = Path(log_path).resolve()
@@ -98,7 +114,7 @@ class ToolsRunner:
             tid = self._phy_task_id
             self._phy_cancel = threading.Event()
             cancel_ev = self._phy_cancel
-            self._phy_source_log = str(log)
+            self._phy_pending_log = str(log)
             self._phy_error = None
             task_dir = Path(self._phy_temp.name) / f"run_{tid}"
 
@@ -137,6 +153,8 @@ class ToolsRunner:
                 with self._lock:
                     self._phy_proc = None
                     self._phy_running = False
+                    self._phy_source_log = str(log)
+                    self._phy_pending_log = None
                     self._phy_result = res
                     self._phy_error = None
                     self._phy_charts = cids
@@ -159,6 +177,7 @@ class ToolsRunner:
                 with self._lock:
                     self._phy_proc = None
                     self._phy_running = False
+                    self._phy_pending_log = None
                     self._phy_error = err
                     closed = self._closing
                 if not closed:
@@ -175,13 +194,15 @@ class ToolsRunner:
             res = self._phy_result
             running = self._phy_running
             source = self._phy_source_log
+            pending = self._phy_pending_log
             err = dict(self._phy_error) if self._phy_error else None
             charts = dict(self._phy_charts)
         if not res:
+            shown = pending or source
             return {
                 "running": running,
                 "has_result": False,
-                "source_name": Path(source).name if source else None,
+                "source_name": Path(shown).name if shown else None,
                 "error": err,
                 "stream_type": None,
                 "is_single_stream": None,
@@ -227,16 +248,11 @@ class ToolsRunner:
         if mode == "image":
             if stream not in ("流1", "流2"):
                 raise ValueError("stream 必须为 流1 或 流2")
-            if not target_path or not str(target_path).strip():
-                raise ValueError("请指定图片保存路径")
-            dst = Path(target_path).resolve()
-            if dst.exists() and dst.is_dir():
-                raise ValueError("保存路径不能是目录")
-            if source_log and dst == Path(source_log).resolve():
-                raise ValueError("拒绝覆盖当前输入日志文件")
+            dst = validate_export_target(
+                target_path or "", "png", state=self._state, extra_protected=(source_log,),
+            )
             src = Path(res["files"][f"{stream}_频偏分析图.png"]).resolve()
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dst)
+            atomic_copy_file(src, dst)
             return {"ok": True, "mode": "image", "stream": stream, "saved_path": str(dst)}
         raise ValueError("导出模式必须为 all 或 image")
 
@@ -275,19 +291,14 @@ class ToolsRunner:
         }
 
     def save_ping(self, target_path: str) -> dict[str, Any]:
-        if not target_path or not str(target_path).strip():
-            raise ValueError("请指定图片保存路径")
         with self._lock:
             latest = dict(self._ping_latest) if self._ping_latest else None
         if not latest:
             raise ValueError("尚无已生成的 Ping 统计图")
-        dst = Path(target_path).resolve()
-        if dst.exists() and dst.is_dir():
-            raise ValueError("保存路径不能是目录")
-        if dst == Path(latest["source_log"]).resolve():
-            raise ValueError("拒绝覆盖当前输入日志文件")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(latest["chart_path"]).resolve(), dst)
+        dst = validate_export_target(
+            target_path or "", "png", state=self._state, extra_protected=(latest["source_log"],),
+        )
+        atomic_copy_file(Path(latest["chart_path"]).resolve(), dst)
         return {"ok": True, "saved_path": str(dst)}
 
     def get_ping_status(self) -> dict[str, Any]:

@@ -54,13 +54,13 @@ function ProportionBars({
                 <div className="h-2 w-full rounded-full bg-[#EFF3F4] overflow-hidden">
                   <motion.div
                     initial={{ width: 0 }}
-                    animate={{ width: `${Math.max(3, pct)}%` }}
+                    animate={{ width: count === 0 || pct === 0 ? "0%" : `${Math.max(3, pct)}%` }}
                     transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
                     className={cn("h-full rounded-full", barColor)}
                   />
                 </div>
                 {isUnknown && (
-                  <p className="text-[11.5px] text-[#8B98A5] leading-snug">{UNKNOWN_CAUSE_HINT}</p>
+                  <p className="text-[11.5px] text-[#64748B] leading-snug">{UNKNOWN_CAUSE_HINT}</p>
                 )}
               </div>
             );
@@ -86,10 +86,28 @@ export function SignalingTab({
 }) {
   const firstPcap = pcapFiles[0];
 
-  const kpis: { label: string; value: number; accent?: string; tooltip?: string }[] = overview
+  const successRatePct =
+    overview && overview.total_attempts > 0
+      ? (overview.success_count / overview.total_attempts) * 100
+      : null;
+  const successRateTone =
+    successRatePct === null
+      ? "neutral"
+      : successRatePct >= 95
+        ? "green"
+        : successRatePct >= 80
+          ? "amber"
+          : "rose";
+
+  const kpis: { label: string; value: number; accent?: string; tooltip?: string; rateBadge?: string }[] = overview
     ? [
         { label: "接入总尝试", value: overview.total_attempts },
-        { label: "接入成功", value: overview.success_count, accent: "text-[#00754F]" },
+        {
+          label: "接入成功",
+          value: overview.success_count,
+          accent: "text-[#00754F]",
+          rateBadge: successRatePct !== null ? `成功率 ${successRatePct.toFixed(1)}%` : undefined,
+        },
         { label: "原始失败数", value: overview.failure_total, accent: overview.failure_total > 0 ? "text-[#9A6206]" : undefined },
         {
           label: "可信失败数",
@@ -175,10 +193,17 @@ export function SignalingTab({
                   title={item.tooltip}
                 >
                   <span>{item.label}</span>
-                  {item.tooltip && <Info className="h-3.5 w-3.5 text-[#8B98A5] shrink-0" />}
+                  {item.tooltip && <Info className="h-3.5 w-3.5 text-[#64748B] shrink-0" />}
                 </div>
-                <div className={cn("mt-1.5 text-[24px] font-extrabold leading-none text-[#0F1419]", item.accent)}>
-                  <CountUp value={item.value} />
+                <div className="mt-1.5 flex items-baseline justify-between gap-2 flex-wrap">
+                  <div className={cn("text-[24px] font-extrabold leading-none text-[#0F1419]", item.accent)}>
+                    <CountUp value={item.value} />
+                  </div>
+                  {item.rateBadge && (
+                    <Badge tone={successRateTone} className="tabular-nums text-[11.5px] px-2 py-0">
+                      {item.rateBadge}
+                    </Badge>
+                  )}
                 </div>
               </Card>
             ))}

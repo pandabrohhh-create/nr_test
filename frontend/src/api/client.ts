@@ -1,5 +1,8 @@
 import type {
   AccessAnalysisReport,
+  ChatAskRequest,
+  ChatAskResponse,
+  ChatHistoryResponse,
   ClassifyCuResponse,
   DecoderAccessStartResponse,
   DecoderDecodeRequest,
@@ -162,8 +165,11 @@ export const api = {
   fetchChartFile: (chartId: string, signal?: AbortSignal) =>
     fetchImageBlobUrl(`/api/charts/file?id=${encodeURIComponent(chartId)}`, signal),
 
-  fetchDuChart: (key: string, signal?: AbortSignal) =>
-    fetchImageBlobUrl(`/api/charts/du?key=${encodeURIComponent(key)}`, signal),
+  fetchDuChart: (key: string, signal?: AbortSignal, diagSeq?: number) => {
+    const qs = new URLSearchParams({ key });
+    if (diagSeq !== undefined) qs.set("v", String(diagSeq));
+    return fetchImageBlobUrl(`/api/charts/du?${qs.toString()}`, signal);
+  },
 
   runPhy: (logPath: string) =>
     requestJson<TaskStartResponse>("/api/tools/phy/run", { method: "POST", body: { log_path: logPath } }),
@@ -244,10 +250,24 @@ export const api = {
 
   getDecoderAccessReport: () => requestJson<AccessAnalysisReport>("/api/decoder/access-analysis"),
 
-  exportDecoderCsv: (targetPath: string, filters?: DecoderFramesParams) =>
+  exportDecoderCsv: (
+    targetPath: string,
+    opts?: {
+      filters?: DecoderFramesParams;
+      decode_gen?: number;
+      row_indices?: number[];
+      row_ranges?: [number, number][];
+    },
+  ) =>
     requestJson<DecoderExportCsvResponse>("/api/decoder/export-csv", {
       method: "POST",
-      body: { target_path: targetPath, filters: filters ?? {} },
+      body: {
+        target_path: targetPath,
+        ...(opts?.decode_gen !== undefined ? { decode_gen: opts.decode_gen } : {}),
+        ...(opts?.row_ranges !== undefined ? { row_ranges: opts.row_ranges } : {}),
+        ...(opts?.row_indices !== undefined ? { row_indices: opts.row_indices } : {}),
+        ...(opts?.filters ? { filters: opts.filters } : {}),
+      },
     }),
 
   preheatDecoderFrames: (frames: number[]) =>
@@ -255,4 +275,13 @@ export const api = {
       method: "POST",
       body: { frames },
     }),
+
+  getChatHistory: (signal?: AbortSignal) =>
+    requestJson<ChatHistoryResponse>("/api/chat/history", { signal }),
+
+  askChat: (req: ChatAskRequest, signal?: AbortSignal) =>
+    requestJson<ChatAskResponse>("/api/chat", { method: "POST", body: req, signal }),
+
+  resetChat: () =>
+    requestJson<{ ok: boolean }>("/api/chat/reset", { method: "POST", body: {} }),
 };

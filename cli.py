@@ -168,8 +168,11 @@ def run_pipeline(directory=None, *, pcap=None, du=None, cu_debug=None, cu_stats=
     t3 = perf_counter()
     r_verb = "AI 模型推理分析" if mode_norm == "api" else "本地规则引擎推理"
     if mode_norm == "api":
+        safe_model = str(loaded.get("model") or "AI")
+        if key and key in safe_model:
+            safe_model = "[REDACTED]"
         _emit_step(progress_callback, tracker, 74, 3, "reason", "推理", r_verb, "running",
-                   item={"id": "reason_submit", "icon": "sparkles", "text": "提交压缩证据摘要", "value": str(loaded.get("model") or "AI"), "status": "done"})
+                   item={"id": "reason_submit", "icon": "sparkles", "text": "提交压缩证据摘要", "value": safe_model, "status": "done"})
         _emit_step(progress_callback, tracker, 78, 3, "reason", "推理", r_verb, "running",
                    item={"id": "reason_infer", "icon": "cpu", "text": "等待结构化根因推理", "value": "推理中...", "status": "running"})
         diagnosis = diagnose(pack, mode_norm, config, mask_ip)

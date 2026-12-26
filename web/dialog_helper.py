@@ -6,7 +6,7 @@ import subprocess
 import sys
 from typing import Any
 
-VALID_MODES = ("dir", "file", "files", "save_png")
+VALID_MODES = ("dir", "file", "files", "save_png", "save_csv")
 
 
 def normalize_filters(filters: Any, target: str = "tk") -> list[Any]:
@@ -49,7 +49,7 @@ def pick_via_pywebview(window: Any, req: dict[str, Any], webview_mod: Any = None
     fd = getattr(wv, "FileDialog", None)
     if mode == "dir":
         dtype = getattr(fd, "FOLDER", getattr(wv, "FOLDER_DIALOG", 20))
-    elif mode == "save_png":
+    elif mode in ("save_png", "save_csv"):
         dtype = getattr(fd, "SAVE", getattr(wv, "SAVE_DIALOG", 30))
     else:
         dtype = getattr(fd, "OPEN", getattr(wv, "OPEN_DIALOG", 10))
@@ -57,8 +57,11 @@ def pick_via_pywebview(window: Any, req: dict[str, Any], webview_mod: Any = None
     raw_filters = req.get("filters")
     if mode == "save_png" and not raw_filters:
         raw_filters = [["PNG 图片", "*.png"]]
+    elif mode == "save_csv" and not raw_filters:
+        raw_filters = [["CSV 表格", "*.csv"]]
     file_types = tuple(normalize_filters(raw_filters, target="pywebview"))
-    save_name = str(req.get("default_name") or ("chart.png" if mode == "save_png" else ""))
+    default_save = "chart.png" if mode == "save_png" else ("signaling_export.csv" if mode == "save_csv" else "")
+    save_name = str(req.get("default_name") or default_save)
 
     result = window.create_file_dialog(
         dtype,
@@ -85,6 +88,8 @@ def pick_native(req: dict[str, Any], tk_mod: Any = None, filedialog_mod: Any = N
     raw_filters = req.get("filters")
     if mode == "save_png" and not raw_filters:
         raw_filters = [["PNG 图片", "*.png"]]
+    elif mode == "save_csv" and not raw_filters:
+        raw_filters = [["CSV 表格", "*.csv"]]
     filetypes = normalize_filters(raw_filters, target="tk")
     if mode in ("file", "files") and not filetypes:
         filetypes = [("全部文件", "*.*")]
@@ -106,10 +111,11 @@ def pick_native(req: dict[str, Any], tk_mod: Any = None, filedialog_mod: Any = N
             chosen = filedialog_mod.askopenfilenames(parent=root, title=title, filetypes=filetypes)
         else:
             default_name = str(req.get("default_name") or "")
+            default_ext = ".csv" if mode == "save_csv" else ".png"
             chosen = filedialog_mod.asksaveasfilename(
                 parent=root,
                 title=title,
-                defaultextension=".png",
+                defaultextension=default_ext,
                 initialfile=default_name,
                 filetypes=filetypes,
             )

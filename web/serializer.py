@@ -102,6 +102,34 @@ def is_masked_key(value: str, current_key: str | None) -> bool:
     return bool(_MASKED_PATTERN.fullmatch(value))
 
 
+def contains_secret(value: Any, *secrets_list: str | None) -> bool:
+    """判断可见文本中是否意外包含任一非空密钥（无短凭据豁免）。"""
+    text = str(value or "")
+    if not text:
+        return False
+    for raw in secrets_list:
+        sec = str(raw or "").strip()
+        if sec and sec in text:
+            return True
+    return False
+
+
+def scrub_secret(value: Any, secret: str | None) -> Any:
+    """递归清洗字符串与嵌套结构中意外出现的任意非空密钥明文，避免经响应或 SSE 回显。"""
+    sec = str(secret or "").strip()
+    if not sec:
+        return value
+    if isinstance(value, str):
+        return value.replace(sec, "[REDACTED]") if sec in value else value
+    if isinstance(value, dict):
+        return {k: scrub_secret(v, sec) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_secret(v, sec) for v in value]
+    if isinstance(value, tuple):
+        return tuple(scrub_secret(v, sec) for v in value)
+    return value
+
+
 def build_signaling_overview(modules: list[Any]) -> dict[str, Any] | None:
     """从 SIGNALING 模块 summary_metrics 提取只读群体概览（绝不透传原始 IMSI 映射）。"""
     sig_mods = [m for m in modules if m.source.value == "SIGNALING" and m.status == "ok"]

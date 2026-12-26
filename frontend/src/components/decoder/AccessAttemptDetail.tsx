@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Copy, FileSearch, Filter, Layers, ShieldAlert } from "lucide-react";
 import type { AccessAttemptItem, RadioRecoveryItem } from "../../api/types";
 import { Badge, Button, Card, cn, copyText } from "../ui/primitives";
@@ -34,9 +34,13 @@ export function AccessAttemptDetail({
   recovery: RadioRecoveryItem | null;
   onFilterFrames: (patch: { attempt_id?: string; crnti?: string; imsi?: string }) => void;
   onJumpFrame: (frame: number, openDrawer?: boolean) => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const [showAlts, setShowAlts] = useState(false);
+
+  useEffect(() => {
+    setShowAlts(false);
+  }, [attempt?.attempt_id]);
 
   const handleCopyRecoveryDiag = async (rec: RadioRecoveryItem) => {
     const lines = [
@@ -124,7 +128,7 @@ export function AccessAttemptDetail({
             {recovery.evidence_frames.length > 0 ? (
               recovery.evidence_frames.map((fn) => <FramePill key={fn} frame={fn} onJump={onJumpFrame} />)
             ) : (
-              <span className="text-[12.5px] text-[#8B98A5]">无记录证据帧</span>
+              <span className="text-[12.5px] text-[#64748B]">无记录证据帧</span>
             )}
           </div>
         </div>
@@ -212,11 +216,11 @@ export function AccessAttemptDetail({
                         <FramePill key={fn} frame={fn} onJump={onJumpFrame} />
                       ))}
                       {st.evidence_frames.length > 4 && (
-                        <span className="text-[11px] text-[#8B98A5] tabular-nums">+{st.evidence_frames.length - 4}</span>
+                        <span className="text-[11px] text-[#64748B] tabular-nums">+{st.evidence_frames.length - 4}</span>
                       )}
                     </div>
                   ) : (
-                    <div className="text-[11px] text-[#8B98A5] truncate" title={st.waiting_for || st.notes || "无关联帧"}>
+                    <div className="text-[11px] text-[#64748B] truncate" title={st.waiting_for || st.notes || "无关联帧"}>
                       {st.waiting_for ? `等待 ${st.waiting_for}` : st.notes || "无关联帧"}
                     </div>
                   )}
@@ -317,7 +321,7 @@ export function AccessAttemptDetail({
               <tbody className="divide-y divide-[#EFF3F4] bg-white">
                 {attempt.associated_events.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-6 text-center text-[#8B98A5]">
+                    <td colSpan={6} className="py-6 text-center text-[#64748B]">
                       无关联时序事件
                     </td>
                   </tr>

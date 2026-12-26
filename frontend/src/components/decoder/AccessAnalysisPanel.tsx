@@ -436,7 +436,7 @@ export function AccessAnalysisPanel({
               </div>
             </div>
           </div>
-          <div className="text-[11.5px] text-[#8B98A5] tabular-nums flex items-center justify-between">
+          <div className="text-[11.5px] text-[#64748B] tabular-nums flex items-center justify-between">
             <span>分析耗时 {s.analysis_time_s.toFixed(2)}s</span>
             {s.capture && <span>物理帧 {s.capture.total_frames}</span>}
           </div>
@@ -461,7 +461,7 @@ export function AccessAnalysisPanel({
           />
 
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="h-3.5 w-3.5 text-[#8B98A5] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="h-3.5 w-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
@@ -470,7 +470,7 @@ export function AccessAnalysisPanel({
               className="w-full h-8 pl-8 pr-7 rounded-full border border-[#E6EBEE] bg-[#F7F9F9] text-[12.5px] text-[#0F1419] focus:bg-white focus:border-[#1D9BF0] focus:outline-none"
             />
             {search && (
-              <button type="button" onClick={() => setSearch("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8B98A5] cursor-pointer">
+              <button type="button" onClick={() => setSearch("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] cursor-pointer">
                 <X className="h-3.5 w-3.5" />
               </button>
             )}
@@ -530,7 +530,7 @@ export function AccessAnalysisPanel({
                 </thead>
                 <tbody className="divide-y divide-[#EFF3F4] bg-white">
                   {filteredRecoveries.length === 0 ? (
-                    <tr><td colSpan={6} className="py-8 text-center text-[#8B98A5]">暂无无线重建立记录</td></tr>
+                    <tr><td colSpan={6} className="py-8 text-center text-[#64748B]">暂无无线重建立记录</td></tr>
                   ) : (
                     filteredRecoveries.map((r) => (
                       <tr
@@ -555,20 +555,20 @@ export function AccessAnalysisPanel({
               <table className="w-full border-collapse text-left text-[12.5px]">
                 <thead className="sticky top-0 bg-[#F7F9F9] border-b border-[#E6EBEE] text-[#536471] font-semibold">
                   <tr>
-                    <th className="py-2 pl-3 pr-2 w-[72px] whitespace-nowrap"><SortHeader label="编号" active={attSort.col === "attempt_id"} dir={attSort.dir} onClick={() => toggleAttemptSort("attempt_id")} /></th>
-                    <th className="py-2 px-2 min-w-[235px] whitespace-nowrap"><SortHeader label="UE 标识（C-RNTI · IMSI）" active={attSort.col === "ue_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("ue_label")} /></th>
-                    <th className="py-2 px-2 w-[104px] whitespace-nowrap"><SortHeader label="流程类型" active={attSort.col === "flow_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("flow_label")} /></th>
-                    <th className="py-2 px-2 w-[88px] whitespace-nowrap"><SortHeader label="结果" active={attSort.col === "outcome_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("outcome_label")} /></th>
-                    <th className="py-2 px-2 w-[92px] whitespace-nowrap"><SortHeader label="失败分类" active={attSort.col === "failure_category_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("failure_category_label")} /></th>
-                    <th className="py-2 px-2 w-[108px] whitespace-nowrap"><SortHeader label="阶段" active={attSort.col === "failed_stage_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("failed_stage_label")} /></th>
-                    <th className="py-2 px-2 w-[100px] whitespace-nowrap"><SortHeader label="PDU 状态" active={attSort.col === "pdu_status_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("pdu_status_label")} /></th>
-                    <th className="py-2 px-2 w-[112px] whitespace-nowrap"><SortHeader label="起止帧" active={attSort.col === "start_frame"} dir={attSort.dir} onClick={() => toggleAttemptSort("start_frame")} /></th>
-                    <th className="py-2 pl-2 pr-3 w-[84px] text-right whitespace-nowrap"><SortHeader label="耗时" active={attSort.col === "duration_ms"} dir={attSort.dir} alignRight onClick={() => toggleAttemptSort("duration_ms")} /></th>
+                    <th className="py-2 pl-3 pr-2 w-[66px] whitespace-nowrap"><SortHeader label="编号" active={attSort.col === "attempt_id"} dir={attSort.dir} onClick={() => toggleAttemptSort("attempt_id")} /></th>
+                    <th className="py-2 px-2 min-w-[155px] min-[1180px]:min-w-[235px] whitespace-nowrap"><SortHeader label="UE 标识（C-RNTI · IMSI）" active={attSort.col === "ue_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("ue_label")} /></th>
+                    <th className="py-2 px-2 w-[100px] whitespace-nowrap hidden min-[1180px]:table-cell"><SortHeader label="流程类型" active={attSort.col === "flow_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("flow_label")} /></th>
+                    <th className="py-2 px-2 w-[82px] whitespace-nowrap"><SortHeader label="结果" active={attSort.col === "outcome_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("outcome_label")} /></th>
+                    <th className="py-2 px-2 w-[86px] whitespace-nowrap"><SortHeader label="失败分类" active={attSort.col === "failure_category_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("failure_category_label")} /></th>
+                    <th className="py-2 px-2 w-[100px] whitespace-nowrap"><SortHeader label="阶段" active={attSort.col === "failed_stage_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("failed_stage_label")} /></th>
+                    <th className="py-2 px-2 w-[92px] whitespace-nowrap"><SortHeader label="PDU 状态" active={attSort.col === "pdu_status_label"} dir={attSort.dir} onClick={() => toggleAttemptSort("pdu_status_label")} /></th>
+                    <th className="py-2 px-2 w-[104px] whitespace-nowrap"><SortHeader label="起止帧" active={attSort.col === "start_frame"} dir={attSort.dir} onClick={() => toggleAttemptSort("start_frame")} /></th>
+                    <th className="py-2 pl-2 pr-3 w-[80px] text-right whitespace-nowrap hidden min-[1180px]:table-cell"><SortHeader label="耗时" active={attSort.col === "duration_ms"} dir={attSort.dir} alignRight onClick={() => toggleAttemptSort("duration_ms")} /></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFF3F4] bg-white">
                   {filteredAttempts.length === 0 ? (
-                    <tr><td colSpan={9} className="py-8 text-center text-[#8B98A5]">当前筛选条件下无匹配接入记录</td></tr>
+                    <tr><td colSpan={9} className="py-8 text-center text-[#64748B]">当前筛选条件下无匹配接入记录</td></tr>
                   ) : (
                     filteredAttempts.map((a) => (
                       <tr
@@ -576,30 +576,30 @@ export function AccessAnalysisPanel({
                         onClick={() => setSelectedAttemptId(a.attempt_id)}
                         onDoubleClick={() => onJumpFrame(a.start_frame, false)}
                         title="双击跳转到此接入起始帧"
-                        className={cn("h-[36px] cursor-pointer transition-colors", selectedAttemptId === a.attempt_id ? "bg-[rgba(29,155,240,0.09)]" : "hover:bg-[#F7F9F9]")}
+                        className={cn("min-h-[36px] cursor-pointer transition-colors", selectedAttemptId === a.attempt_id ? "bg-[rgba(29,155,240,0.09)]" : "hover:bg-[#F7F9F9]")}
                       >
                         <td className="py-1.5 pl-3 pr-2 font-mono-code font-bold text-[#0F1419] tabular-nums whitespace-nowrap">{a.attempt_id}</td>
-                        <td className="py-1.5 px-2 font-mono-code tabular-nums whitespace-nowrap" title={a.ue_label}>
+                        <td className="py-1.5 px-2 font-mono-code tabular-nums" title={a.ue_label}>
                           {a.c_rnti || a.imsi ? (
-                            <span className="inline-flex items-center gap-2">
-                              {a.c_rnti && <span className="font-bold text-[#0F1419]">C-RNTI {a.c_rnti}</span>}
-                              {a.imsi && <span className="text-[11.5px] text-[#536471]">IMSI {a.imsi}</span>}
+                            <span className="flex flex-col leading-tight min-[1180px]:flex-row min-[1180px]:items-center min-[1180px]:gap-2">
+                              {a.c_rnti && <span className="font-bold text-[#0F1419] whitespace-nowrap">C-RNTI {a.c_rnti}</span>}
+                              {a.imsi && <span className="text-[11px] min-[1180px]:text-[11.5px] text-[#536471] whitespace-nowrap">IMSI {a.imsi}</span>}
                             </span>
                           ) : (
                             <span className="text-[#536471]">{a.ue_label}</span>
                           )}
                         </td>
-                        <td className="py-1.5 px-2 text-[#536471] whitespace-nowrap">{a.flow_label}</td>
+                        <td className="py-1.5 px-2 text-[#536471] whitespace-nowrap hidden min-[1180px]:table-cell">{a.flow_label}</td>
                         <td className="py-1.5 px-2 whitespace-nowrap">
                           <Badge tone={outcomeBadgeTone(a.outcome)} className="px-2 py-0 text-[11px] leading-[18px]">{a.outcome_label}</Badge>
                         </td>
                         <td className="py-1.5 px-2 text-[#536471] whitespace-nowrap">{a.failure_category_label || "—"}</td>
-                        <td className="py-1.5 px-2 text-[#0F1419] truncate max-w-[130px]" title={a.failed_stage_label}>{a.failed_stage_label || "—"}</td>
+                        <td className="py-1.5 px-2 text-[#0F1419] truncate max-w-[120px]" title={a.failed_stage_label}>{a.failed_stage_label || "—"}</td>
                         <td className="py-1.5 px-2 whitespace-nowrap">
                           <Badge tone={pduBadgeTone(a.pdu_status)} className="px-2 py-0 text-[11px] leading-[18px]">{a.pdu_status_label}</Badge>
                         </td>
                         <td className="py-1.5 px-2 font-mono-code text-[#536471] tabular-nums whitespace-nowrap">#{a.start_frame} → #{a.end_frame}</td>
-                        <td className="py-1.5 pl-2 pr-3 font-mono-code text-[#536471] tabular-nums text-right whitespace-nowrap">{a.duration_ms.toFixed(1)} ms</td>
+                        <td className="py-1.5 pl-2 pr-3 font-mono-code text-[#536471] tabular-nums text-right whitespace-nowrap hidden min-[1180px]:table-cell">{a.duration_ms.toFixed(1)} ms</td>
                       </tr>
                     ))
                   )}

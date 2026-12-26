@@ -56,10 +56,10 @@ def _normalize_port(raw_val: str | None) -> str:
     return ", ".join(out)
 
 
-def kill_proc(proc: subprocess.Popen | None) -> None:
-    """可靠终止子进程并等待退出，避免孤儿 TShark 进程残留。"""
+def kill_proc(proc: subprocess.Popen | None) -> bool:
+    """可靠终止子进程并等待退出；返回 True 表示已确认退出，二次超时不外抛。"""
     if not proc or proc.poll() is not None:
-        return
+        return True
     try:
         proc.terminate()
         proc.wait(timeout=2)
@@ -67,10 +67,14 @@ def kill_proc(proc: subprocess.Popen | None) -> None:
         try:
             proc.kill()
             proc.wait(timeout=2)
-        except OSError:
+        except (subprocess.TimeoutExpired, OSError):
             pass
     except OSError:
         pass
+    try:
+        return proc.poll() is not None
+    except OSError:
+        return True
 
 
 def _parse_tshark_rows(lines: list[str], kernel: Any) -> tuple[list[dict[str, str]], dict[int, list[int]], list[str]]:
@@ -154,7 +158,8 @@ def run_tshark_decode_worker(
             text=True, encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        service._register_proc(proc)
+        if not service._register_proc(proc, gen, kind="decode"):
+            return
 
         lines: list[str] = []
         stderr_tail: deque[str] = deque(maxlen=32)
@@ -203,10 +208,15 @@ def run_tshark_decode_worker(
         threading.Thread(target=_drain_out, daemon=True).start()
 
         if not out_done.wait(timeout=_TSHARK_DECODE_TIMEOUT):
-            kill_proc(proc)
-            out_done.wait(timeout=3.0)
-            err_done.wait(timeout=1.0)
-            raise RuntimeError("TShark 解码超时（300s），已终止进程")
+            killed = kill_proc(proc)
+            out_done.wait(timeout=3.0 if killed else 0.5)
+            err_done.wait(timeout=1.0 if killed else 0.2)
+            msg = (
+                "TShark 解码超时（300s），已终止进程"
+                if killed
+                else "TShark 解码超时（300s），进程仍在退出中（已保留待回收）"
+            )
+            raise RuntimeError(msg)
         if read_err[0] is not None:
             raise RuntimeError(f"TShark 输出读取异常：{read_err[0]}")
         try:
@@ -252,7 +262,8 @@ def run_tshark_decode_worker(
     except Exception as exc:
         service._commit_decode_error(gen, str(exc) or type(exc).__name__)
     finally:
-        service._unregister_proc(proc)
+        if proc is not None and proc.poll() is not None:
+            service._unregister_proc(proc)
         service._remove_temp_cap(tmp_cap)
 
 
@@ -269,11 +280,11 @@ def run_access_analysis_worker(
     tracked: list[subprocess.Popen | None] = [None]
 
     def on_sub(p: subprocess.Popen | None) -> None:
-        if tracked[0] is not None and tracked[0] is not p:
+        if tracked[0] is not None and tracked[0] is not p and tracked[0].poll() is not None:
             service._unregister_proc(tracked[0])
         tracked[0] = p
         if p is not None:
-            service._register_proc(p)
+            service._register_proc(p, agen, kind="access")
 
     try:
         caps = k.TSharkCapabilities(tshark)
@@ -313,7 +324,7 @@ def run_access_analysis_worker(
     except Exception as exc:
         service._commit_access_error(agen, str(exc) or type(exc).__name__)
     finally:
-        if tracked[0] is not None:
+        if tracked[0] is not None and tracked[0].poll() is not None:
             service._unregister_proc(tracked[0])
 
 
@@ -467,15 +478,14 @@ def extract_frame_detail_payload(
     return payload
 
 
-def write_rows_csv(dst: Path, export_rows: list[dict[str, str]], *, has_analysis: bool) -> dict[str, Any]:
-    """将过滤后的信令行写入 UTF-8-SIG 编码 CSV 文件（兼容 Excel 中文显示）。"""
-    base_fields = ["frame", "time", "protocol", "message", "direction", "src", "dst", "info"]
-    extra_fields = ["attempt_id", "c_rnti", "imsi", "analysis_marker", "analysis_text"]
-    fieldnames = base_fields + (extra_fields if has_analysis else [])
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    with dst.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(export_rows)
-    return {"ok": True, "saved_path": str(dst), "exported_rows": len(export_rows)}
+def refresh_detail_row_meta(payload: dict[str, Any], row_meta: dict[str, str]) -> None:
+    """并发回填完成后原地刷新帧详情中的 row_meta 与置顶身份字段（C-RNTI / IMSI）。"""
+    payload["row_meta"] = dict(row_meta)
+    prev = dict(payload.get("key_fields") or {})
+    fallback = {
+        "src": prev.get("源 IP", ""), "dst": prev.get("目的 IP", ""),
+        "src_port": prev.get("源端口", ""), "dst_port": prev.get("目的端口", ""),
+    }
+    rest = {k: v for k, v in prev.items() if k not in ("源 IP", "目的 IP", "源端口", "目的端口", "C-RNTI", "IMSI")}
+    payload["key_fields"] = _clean_key_fields(rest, row_meta, fallback)
 

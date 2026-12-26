@@ -38,7 +38,8 @@ export function PingView({
   const [pasteOpen, setPasteOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+  const [imgError, setImgError] = useState<string | null>(null);
 
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imgLoading, setImgLoading] = useState(false);
@@ -59,6 +60,7 @@ export function PingView({
       urlRef.current = null;
     }
     setImageUrl(null);
+    setImgError(null);
     if (!status.has_result || !status.chart_id) {
       setImgLoading(false);
       return;
@@ -73,13 +75,14 @@ export function PingView({
         }
         urlRef.current = blobUrl;
         setImageUrl(blobUrl);
+        setImgError(null);
         setImgLoading(false);
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === "AbortError") return;
         if (reqId !== reqIdRef.current) return;
         setImgLoading(false);
-        setError(err instanceof ApiError ? err.message : "Ping 图表加载失败");
+        setImgError(err instanceof ApiError ? err.message : "Ping 图表加载失败");
       });
     return () => controller.abort();
   }, [status.has_result, status.chart_id]);
@@ -87,7 +90,8 @@ export function PingView({
   const runAnalyze = async (logPath: string) => {
     if (!logPath || running) return;
     setRunning(true);
-    setError(null);
+    setAnalyzeError(null);
+    setImgError(null);
     try {
       const res = await api.runPing(logPath);
       onUpdateStatus({
@@ -100,7 +104,7 @@ export function PingView({
       onNotify("Ping 时延分布与 CDF 统计图已生成", "success");
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "Ping 日志分析失败";
-      setError(msg);
+      setAnalyzeError(msg);
       onNotify(msg, "error");
     } finally {
       setRunning(false);
@@ -203,10 +207,10 @@ export function PingView({
             </span>
           </div>
 
-          {error && (
+          {analyzeError && (
             <div className="flex items-center gap-2 px-4 py-2.5 rounded-[14px] bg-[rgba(249,24,128,0.10)] border border-[rgba(249,24,128,0.22)] text-[13px] text-[#C4006B] font-medium">
               <AlertCircle className="h-4 w-4 text-[#F91880] shrink-0" />
-              {error}
+              {analyzeError}
             </div>
           )}
         </Card>
@@ -255,6 +259,11 @@ export function PingView({
             <div className="relative h-[380px] border border-[#EFF3F4] rounded-[14px] bg-[#F7F9F9] flex items-center justify-center overflow-hidden p-3">
               {running || imgLoading ? (
                 <Loader2 className="h-6 w-6 animate-spin text-[#1D9BF0]" />
+              ) : imgError ? (
+                <div className="flex flex-col items-center gap-2 text-[#C4006B] text-center px-6">
+                  <AlertCircle className="h-6 w-6 text-[#F91880]" />
+                  <span className="text-[13px] font-medium">{imgError}</span>
+                </div>
               ) : imageUrl ? (
                 <>
                   <img

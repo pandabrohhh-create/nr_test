@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { ApiError, api } from "../../api/client";
 import type { ChartItem, DuCandidate } from "../../api/types";
+import { hasOpenOverlay } from "../ui/overlays";
 import {
   Badge,
   Button,
@@ -25,14 +26,16 @@ type DuGroupKey = "all" | "dropped" | "normal";
 
 export function ChartsTab({
   charts,
+  diagSeq = 0,
   onZoom,
   onGoOverview,
   onNotify,
 }: {
   charts: ChartItem[];
+  diagSeq?: number;
   onZoom: (src: string, title: string) => void;
   onGoOverview: () => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [duGroup, setDuGroup] = useState<DuGroupKey>("all");
@@ -144,7 +147,7 @@ export function ChartsTab({
     setLoading(true);
     const loader =
       duMeta && activeDuCand
-        ? api.fetchDuChart(activeDuCand.key, controller.signal)
+        ? api.fetchDuChart(activeDuCand.key, controller.signal, diagSeq)
         : api.fetchChartFile(activeChart.chart_id, controller.signal);
 
     loader
@@ -169,12 +172,13 @@ export function ChartsTab({
     return () => {
       controller.abort();
     };
-  }, [activeChart, duMeta, activeDuCand]);
+  }, [activeChart, duMeta, activeDuCand, diagSeq]);
 
-  // 非输入态支持键盘左/右方向键切图
+  // 非输入态且无活跃浮层（Lightbox / Modal）时支持键盘左/右方向键切图
   useEffect(() => {
     if (!duMeta || groupCands.length <= 1) return;
     const onKey = (e: KeyboardEvent) => {
+      if (hasOpenOverlay() || document.querySelector('[role="dialog"]')) return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === "ArrowLeft" && activeDuIdx > 0) {
@@ -302,7 +306,7 @@ export function ChartsTab({
 
                 <div className="flex items-center gap-2 flex-wrap">
                   <div ref={comboRef} className="relative flex-1 min-w-[220px]">
-                    <Search className="h-4 w-4 text-[#8B98A5] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Search className="h-4 w-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={dropdownOpen ? duSearch : activeDuCand?.label || ""}

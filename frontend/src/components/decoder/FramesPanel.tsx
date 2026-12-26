@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent as ReactMouseEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  ClipboardCopy,
   Copy,
   FileSearch,
   Filter,
@@ -15,28 +16,72 @@ import {
 } from "lucide-react";
 import { ApiError, api } from "../../api/client";
 import type { DecoderFrameRow, DecoderStatus } from "../../api/types";
+import { ContextMenu, type ContextMenuState } from "../ui/ContextMenu";
+import { hasOpenOverlay } from "../ui/overlays";
 import { Badge, Button, Card, EmptyState, SegmentedControl, Switch, cn, copyText } from "../ui/primitives";
+import { ColumnFilterPopover, ColumnFilterTrigger, type ColumnFilterOption } from "./ColumnFilterMenu";
 import { FrameMatchListModal } from "./MatchListModal";
 import {
-  DEFAULT_FRAME_FILTERS,
+  COLUMN_FILTER_LABELS,
+  COLUMN_FILTER_ORDER,
+  type ColumnFilterKey,
   type FrameFilters,
+  buildColumnFilterSets,
+  buildMessageSearchHint,
   compactTime,
+  createDefaultFrameFilters,
   directionTone,
+  findConflictingColumns,
   formatRowClipboard,
   hasActiveFrameFilters,
+  indexFrameRow,
+  indexedRowMatchesColumnSets,
   markerBadgeTone,
   protocolBadgeTone,
-  rowMatchesKeyword,
   toApiFrameFilters,
 } from "./decoderUtils";
 
 const ROW_HEIGHT = 36;
+const HEADER_HEIGHT = 36;
 const OVERSCAN = 12;
+
+export interface CsvExportSnapshot {
+  ready: boolean;
+  decodeGen: number;
+  filterSig: string;
+  rowRanges: [number, number][];
+  count: number;
+}
+
+/** 将有序行号列表压缩为闭区间数组 [[start, end], ...]，大幅缩减十万级大表导出请求体 */
+export function compressRowIndices(indices: number[]): [number, number][] {
+  if (indices.length === 0) return [];
+  const ranges: [number, number][] = [];
+  let start = indices[0];
+  let end = indices[0];
+  for (let i = 1; i < indices.length; i += 1) {
+    const cur = indices[i];
+    if (cur === end + 1) {
+      end = cur;
+    } else {
+      ranges.push([start, end]);
+      start = cur;
+      end = cur;
+    }
+  }
+  ranges.push([start, end]);
+  return ranges;
+}
 
 export function FramesPanel({
   status,
   refreshSeq,
   filters,
+  filterSig,
+  headerCollapsed = false,
+  overlayOpen = false,
+  tableContainerRef,
+  onExportSnapshotChange,
   onChangeFilters,
   jumpHighlight,
   onOpenDetail,
@@ -45,23 +90,41 @@ export function FramesPanel({
   status: DecoderStatus;
   refreshSeq: number;
   filters: FrameFilters;
+  filterSig: string;
+  headerCollapsed?: boolean;
+  overlayOpen?: boolean;
+  tableContainerRef?: RefObject<HTMLDivElement | null>;
+  onExportSnapshotChange?: (snap: CsvExportSnapshot) => void;
   onChangeFilters: (next: FrameFilters | ((prev: FrameFilters) => FrameFilters)) => void;
   jumpHighlight: { frame: number; seq: number } | null;
-  onOpenDetail: (frame: number) => void;
-  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error") => void;
+  onOpenDetail: (frame: number, row?: DecoderFrameRow) => void;
+  onNotify: (msg: string, tone?: "info" | "success" | "warn" | "error", durationMs?: number) => void;
 }) {
   const [searchInput, setSearchInput] = useState(filters.q);
   const [allRows, setAllRows] = useState<DecoderFrameRow[]>([]);
+  const [loadedGen, setLoadedGen] = useState(0);
+  const [loadedServerKey, setLoadedServerKey] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedFrame, setSelectedFrame] = useState<number | null>(null);
   const [matchCursor, setMatchCursor] = useState(0);
   const [matchModalOpen, setMatchModalOpen] = useState(false);
+  const [rowMenu, setRowMenu] = useState<ContextMenuState | null>(null);
+  const [openColFilter, setOpenColFilter] = useState<{ col: ColumnFilterKey; anchor: HTMLElement } | null>(null);
 
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(540);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const setScrollNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollRef.current = node;
+      if (tableContainerRef) {
+        (tableContainerRef as { current: HTMLDivElement | null }).current = node;
+      }
+    },
+    [tableContainerRef],
+  );
   const reqIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const lastHandledJumpSeqRef = useRef(0);
@@ -81,7 +144,7 @@ export function FramesPanel({
     return () => window.clearTimeout(timer);
   }, [searchInput, filters.q, onChangeFilters]);
 
-  // 监听虚拟滚动视口高度
+  // 监听虚拟滚动视口高度（顶部收起/展开时自动重算）
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -91,17 +154,19 @@ export function FramesPanel({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [status.total_rows]);
+  }, [status.total_rows, headerCollapsed]);
 
-  // 切包或重解码时重置前端预热去重集合
+  // 切包或重解码时重置预热去重集合与弹层
   useEffect(() => {
     preheatedRef.current.clear();
+    setRowMenu(null);
+    setOpenColFilter(null);
   }, [status.pcap_path, refreshSeq]);
 
-  // 服务端一次性取回当前基础筛选下的全部行（all=1），供虚拟滚动零翻页浏览
-  const serverFilterKey = `${filters.hide_mr_paging}|${filters.protocol}|${filters.direction}|${filters.crnti}|${filters.imsi}|${filters.attempt_id}`;
+  // 服务端一次性取回基础筛选下的全部行（all=1），所有表头多选筛选在前端 Set O(1) 实时生效
+  const serverFilterKey = `${filters.hide_mr_paging}|${filters.direction}|${filters.attempt_id}`;
 
-  const fetchAllFrames = useCallback(async (cur: FrameFilters) => {
+  const fetchAllFrames = useCallback(async (cur: FrameFilters, gen: number, sKey: string) => {
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -109,9 +174,14 @@ export function FramesPanel({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getDecoderFrames(toApiFrameFilters(cur, false), ctrl.signal);
+      const res = await api.getDecoderFrames(
+        toApiFrameFilters(cur, { includeQuery: false, includeSingleColumns: false }),
+        ctrl.signal,
+      );
       if (reqId !== reqIdRef.current) return;
       setAllRows(res.items);
+      setLoadedGen(gen);
+      setLoadedServerKey(sKey);
       if (scrollRef.current) {
         scrollRef.current.scrollTop = 0;
         setScrollTop(0);
@@ -128,20 +198,74 @@ export function FramesPanel({
   useEffect(() => {
     if (status.total_rows <= 0) {
       setAllRows([]);
+      setLoadedGen(0);
+      setLoadedServerKey("");
       return;
     }
-    void fetchAllFrames(filters);
+    void fetchAllFrames(filters, status.decode_gen, serverFilterKey);
     return () => abortRef.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status.total_rows, refreshSeq, serverFilterKey, fetchAllFrames]);
+  }, [status.total_rows, status.decode_gen, refreshSeq, serverFilterKey, fetchAllFrames]);
+
+  // 预计算每行 7 列 token + 小写 haystack，避免虚拟滚动与筛选重复拆串
+  const indexedRows = useMemo(() => allRows.map(indexFrameRow), [allRows]);
+  const colSets = useMemo(() => buildColumnFilterSets(filters.columns), [filters.columns]);
+
+  // 按全部列头多选 Set O(1) 过滤
+  const { colFilteredRows, colFilteredIndexed } = useMemo(() => {
+    const hasCol = COLUMN_FILTER_ORDER.some((k) => colSets[k] !== null);
+    if (!hasCol) {
+      return { colFilteredRows: allRows, colFilteredIndexed: indexedRows };
+    }
+    const rOut: DecoderFrameRow[] = [];
+    const iOut: typeof indexedRows = [];
+    for (let i = 0; i < allRows.length; i += 1) {
+      if (indexedRowMatchesColumnSets(indexedRows[i], colSets)) {
+        rOut.push(allRows[i]);
+        iOut.push(indexedRows[i]);
+      }
+    }
+    return { colFilteredRows: rOut, colFilteredIndexed: iOut };
+  }, [allRows, indexedRows, colSets]);
+
+  // 仅在某列筛浮层打开时按需聚合该列可选项与计数（遵循其他列联动口径）
+  const activeColOptions: ColumnFilterOption[] = useMemo(() => {
+    if (!openColFilter) return [];
+    const col = openColFilter.col;
+    const counts = new Map<string, number>();
+    for (let i = 0; i < indexedRows.length; i += 1) {
+      if (!indexedRowMatchesColumnSets(indexedRows[i], colSets, col)) continue;
+      for (const val of indexedRows[i][col]) {
+        counts.set(val, (counts.get(val) ?? 0) + 1);
+      }
+    }
+    // 确保已选中的值即使在当前交叉条件下为 0 次也可见，便于随时取消勾选
+    for (const sel of filters.columns[col]) {
+      if (!counts.has(sel)) counts.set(sel, 0);
+    }
+    const opts: ColumnFilterOption[] = [];
+    for (const [value, count] of counts.entries()) {
+      opts.push({
+        value,
+        count,
+        searchHint: col === "message" ? buildMessageSearchHint(value) : undefined,
+      });
+    }
+    if (col === "time") {
+      opts.sort((a, b) => a.value.localeCompare(b.value));
+    } else {
+      opts.sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+    }
+    return opts;
+  }, [openColFilter, indexedRows, colSets, filters.columns]);
 
   const kw = filters.q.trim().toLowerCase();
 
-  // 计算搜索匹配行（默认定位模式保留上下文；切换「仅看匹配」时过滤列表）
+  // 搜索匹配行（默认定位模式保留上下文；开启「仅看匹配」时过滤展示）
   const { displayRows, matchIndices, matchRowIndexSet, matchedRows } = useMemo(() => {
     if (!kw) {
       return {
-        displayRows: allRows,
+        displayRows: colFilteredRows,
         matchIndices: [] as number[],
         matchRowIndexSet: new Set<number>(),
         matchedRows: [] as DecoderFrameRow[],
@@ -149,10 +273,10 @@ export function FramesPanel({
     }
     const rawMatchedIndices: number[] = [];
     const mRows: DecoderFrameRow[] = [];
-    for (let i = 0; i < allRows.length; i += 1) {
-      if (rowMatchesKeyword(allRows[i], kw)) {
+    for (let i = 0; i < colFilteredRows.length; i += 1) {
+      if (colFilteredIndexed[i].haystack.includes(kw)) {
         rawMatchedIndices.push(i);
-        mRows.push(allRows[i]);
+        mRows.push(colFilteredRows[i]);
       }
     }
     if (filters.only_matches) {
@@ -165,45 +289,83 @@ export function FramesPanel({
       };
     }
     return {
-      displayRows: allRows,
+      displayRows: colFilteredRows,
       matchIndices: rawMatchedIndices,
       matchRowIndexSet: new Set(rawMatchedIndices),
       matchedRows: mRows,
     };
-  }, [allRows, kw, filters.only_matches]);
+  }, [colFilteredRows, colFilteredIndexed, kw, filters.only_matches]);
 
-  const scrollToDisplayIndex = useCallback(
-    (idx: number) => {
-      const el = scrollRef.current;
-      if (!el || idx < 0) return;
-      const targetTop = Math.max(0, idx * ROW_HEIGHT - el.clientHeight / 2 + ROW_HEIGHT / 2);
-      el.scrollTop = targetTop;
-      setScrollTop(targetTop);
-    },
-    [],
-  );
+  // 实时同步区间压缩导出快照：加载中、代次/基础筛选未就绪或搜索防抖期间一律标记 ready=false
+  useEffect(() => {
+    if (!onExportSnapshotChange) return;
+    const isSynced =
+      !loading &&
+      !status.decoding &&
+      status.total_rows > 0 &&
+      loadedGen === status.decode_gen &&
+      loadedServerKey === serverFilterKey &&
+      searchInput === filters.q;
+    if (!isSynced) {
+      onExportSnapshotChange({
+        ready: false,
+        decodeGen: status.decode_gen,
+        filterSig,
+        rowRanges: [],
+        count: 0,
+      });
+      return;
+    }
+    const ranges = compressRowIndices(displayRows.map((r) => r.row_index));
+    onExportSnapshotChange({
+      ready: true,
+      decodeGen: status.decode_gen,
+      filterSig,
+      rowRanges: ranges,
+      count: displayRows.length,
+    });
+  }, [
+    onExportSnapshotChange,
+    loading,
+    status.decoding,
+    status.total_rows,
+    status.decode_gen,
+    loadedGen,
+    loadedServerKey,
+    serverFilterKey,
+    searchInput,
+    filters.q,
+    filterSig,
+    displayRows,
+  ]);
+
+  const scrollToDisplayIndex = useCallback((idx: number) => {
+    const el = scrollRef.current;
+    if (!el || idx < 0) return;
+    const usableH = Math.max(ROW_HEIGHT, el.clientHeight - HEADER_HEIGHT);
+    const targetTop = Math.max(0, idx * ROW_HEIGHT - usableH / 2 + ROW_HEIGHT / 2);
+    el.scrollTop = targetTop;
+    setScrollTop(targetTop);
+  }, []);
 
   // 单击或键盘选中某行时，静默异步预热该帧及前后各 3 帧
-  const preheatNeighbors = useCallback(
-    (centerIdx: number, rows: DecoderFrameRow[]) => {
-      if (centerIdx < 0 || rows.length === 0) return;
-      const offsets = [0, 1, -1, 2, -2, 3, -3];
-      const batch: number[] = [];
-      for (const off of offsets) {
-        const r = rows[centerIdx + off];
-        if (!r) continue;
-        const fn = Number(r.frame);
-        if (fn >= 1 && !preheatedRef.current.has(fn)) {
-          preheatedRef.current.add(fn);
-          batch.push(fn);
-        }
+  const preheatNeighbors = useCallback((centerIdx: number, rows: DecoderFrameRow[]) => {
+    if (centerIdx < 0 || rows.length === 0) return;
+    const offsets = [0, 1, -1, 2, -2, 3, -3];
+    const batch: number[] = [];
+    for (const off of offsets) {
+      const r = rows[centerIdx + off];
+      if (!r) continue;
+      const fn = Number(r.frame);
+      if (fn >= 1 && !preheatedRef.current.has(fn)) {
+        preheatedRef.current.add(fn);
+        batch.push(fn);
       }
-      if (batch.length > 0) {
-        void api.preheatDecoderFrames(batch).catch(() => undefined);
-      }
-    },
-    [],
-  );
+    }
+    if (batch.length > 0) {
+      void api.preheatDecoderFrames(batch).catch(() => undefined);
+    }
+  }, []);
 
   const selectRowAt = useCallback(
     (idx: number, shouldScroll = false) => {
@@ -227,36 +389,69 @@ export function FramesPanel({
     [displayRows, selectRowAt],
   );
 
-  // 跨视图跳帧高亮定位（按 seq 仅执行一次，绝不锁死后续筛选）
+  // 跨视图跳帧高亮定位（若仍被前端列筛选隐藏则兜底清除冲突列）
   useEffect(() => {
     if (!jumpHighlight || jumpHighlight.seq === lastHandledJumpSeqRef.current) return;
-    if (displayRows.length === 0) return;
+    if (allRows.length === 0) return;
     const idx = displayRows.findIndex((r) => Number(r.frame) === jumpHighlight.frame);
-    if (idx < 0) return;
-    lastHandledJumpSeqRef.current = jumpHighlight.seq;
-    selectRowAt(idx, true);
-  }, [jumpHighlight, displayRows, selectRowAt]);
+    if (idx >= 0) {
+      lastHandledJumpSeqRef.current = jumpHighlight.seq;
+      selectRowAt(idx, true);
+      return;
+    }
+    const rawRow = allRows.find((r) => Number(r.frame) === jumpHighlight.frame);
+    if (!rawRow) return;
+    const conflicts = findConflictingColumns(rawRow, filters.columns);
+    if (conflicts.length > 0 || filters.only_matches) {
+      onChangeFilters((prev) => {
+        const nextCols = { ...prev.columns };
+        for (const c of conflicts) nextCols[c] = [];
+        return { ...prev, only_matches: false, columns: nextCols };
+      });
+    }
+  }, [jumpHighlight, displayRows, allRows, filters.columns, filters.only_matches, onChangeFilters, selectRowAt]);
 
-  // 搜索上一个 / 下一个定位跳转
   const stepMatch = useCallback(
     (delta: number) => {
       if (matchIndices.length === 0) return;
       const nextCursor = (matchCursor + delta + matchIndices.length) % matchIndices.length;
       setMatchCursor(nextCursor);
-      const rowIdx = matchIndices[nextCursor];
-      selectRowAt(rowIdx, true);
+      selectRowAt(matchIndices[nextCursor], true);
     },
     [matchIndices, matchCursor, selectRowAt],
   );
 
-  // ↑/↓ 键盘行浏览 & Enter 打开详情抽屉
+  const handleCopyRow = useCallback(
+    async (row: DecoderFrameRow) => {
+      const ok = await copyText(formatRowClipboard(row));
+      onNotify(ok ? `已复制第 #${row.frame} 帧信息` : "复制失败", ok ? "success" : "error");
+    },
+    [onNotify],
+  );
+
+  // ↑/↓ 行浏览、Enter 开详情、Ctrl+C 复制选中行（任意浮层开启或输入框聚焦时阻断）
   useEffect(() => {
     if (displayRows.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (overlayOpen || matchModalOpen || hasOpenOverlay()) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") {
+        const sel = window.getSelection()?.toString() ?? "";
+        if (sel.length > 0 || selectedFrame === null) return;
+        const row = displayRows.find((r) => Number(r.frame) === selectedFrame);
+        if (row) {
+          e.preventDefault();
+          void handleCopyRow(row);
+        }
+        return;
+      }
+
       if (e.key === "Enter" && selectedFrame !== null) {
-        onOpenDetail(selectedFrame);
+        const row = displayRows.find((r) => Number(r.frame) === selectedFrame);
+        onOpenDetail(selectedFrame, row);
         return;
       }
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -274,16 +469,105 @@ export function FramesPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [displayRows, selectedFrame, selectRowAt, onOpenDetail]);
+  }, [displayRows, selectedFrame, overlayOpen, matchModalOpen, selectRowAt, onOpenDetail, handleCopyRow]);
+
+  const toggleColumnPopover = useCallback((col: ColumnFilterKey, anchor: HTMLElement) => {
+    setOpenColFilter((prev) => (prev && prev.col === col ? null : { col, anchor }));
+  }, []);
+
+  const setColumnValues = useCallback(
+    (col: ColumnFilterKey, values: string[]) => {
+      setMatchCursor(0);
+      onChangeFilters((prev) => ({
+        ...prev,
+        columns: { ...prev.columns, [col]: values },
+      }));
+    },
+    [onChangeFilters],
+  );
+
+  const handleRowContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLTableRowElement>, row: DecoderFrameRow, dispIdx: number) => {
+      e.preventDefault();
+      e.stopPropagation();
+      selectRowAt(dispIdx, false);
+      const fnum = Number(row.frame);
+      const firstRnti = row.c_rnti.split(",")[0]?.trim() ?? "";
+      const firstImsi = row.imsi.split(",")[0]?.trim() ?? "";
+      const td = (e.target as HTMLElement | null)?.closest("td");
+      const rawCell = td?.getAttribute("data-cell-value") ?? td?.textContent?.trim() ?? "";
+      const cellText = rawCell && rawCell !== "—" ? rawCell : "";
+
+      setRowMenu({
+        x: e.clientX,
+        y: e.clientY,
+        items: [
+          {
+            id: "row-open-detail",
+            label: "打开信令详情",
+            icon: <FileSearch className="h-3.5 w-3.5 text-[#1D9BF0]" />,
+            shortcut: "Enter",
+            onSelect: () => onOpenDetail(fnum, row),
+          },
+          {
+            id: "row-only-crnti",
+            label: firstRnti ? `只看此 C-RNTI (${firstRnti})` : "只看此 C-RNTI",
+            icon: <UserCheck className="h-3.5 w-3.5 text-[#00754F]" />,
+            dividerBefore: true,
+            disabled: !firstRnti,
+            onSelect: () => firstRnti && setColumnValues("crnti", [firstRnti]),
+          },
+          {
+            id: "row-only-imsi",
+            label: firstImsi ? `只看此 IMSI (${firstImsi})` : "只看此 IMSI",
+            icon: <Filter className="h-3.5 w-3.5 text-[#7856FF]" />,
+            disabled: !firstImsi,
+            onSelect: () => firstImsi && setColumnValues("imsi", [firstImsi]),
+          },
+          {
+            id: "row-copy-line",
+            label: "复制整行信息",
+            icon: <Copy className="h-3.5 w-3.5" />,
+            shortcut: "Ctrl+C",
+            dividerBefore: true,
+            onSelect: () => void handleCopyRow(row),
+          },
+          {
+            id: "row-copy-cell",
+            label: "复制该单元格内容",
+            icon: <ClipboardCopy className="h-3.5 w-3.5" />,
+            disabled: !cellText,
+            onSelect: () => {
+              if (!cellText) return;
+              void copyText(cellText).then((ok) =>
+                onNotify(ok ? "已复制单元格内容" : "复制失败", ok ? "success" : "error"),
+              );
+            },
+          },
+        ],
+      });
+    },
+    [selectRowAt, onOpenDetail, setColumnValues, handleCopyRow, onNotify],
+  );
 
   const activeFilters = hasActiveFrameFilters(filters);
   const clampedCursor = matchIndices.length > 0 ? Math.min(matchCursor, matchIndices.length - 1) : 0;
   const activeMatchRowIdx = matchIndices.length > 0 ? matchIndices[clampedCursor] : -1;
 
-  // 虚拟滚动切片计算（行高固定 36px，上下各 12 行缓冲）
+  // 虚拟滚动切片计算（行高固定 36px，上下各 12 行缓冲；筛选结果缩小时自动钳制滚动位置防空白）
   const totalCount = displayRows.length;
-  const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-  const endIdx = Math.min(totalCount, Math.ceil((scrollTop + viewportH) / ROW_HEIGHT) + OVERSCAN);
+  const maxScrollTop = Math.max(0, totalCount * ROW_HEIGHT - Math.max(ROW_HEIGHT, viewportH - HEADER_HEIGHT));
+  const clampedScrollTop = Math.min(scrollTop, maxScrollTop);
+
+  useEffect(() => {
+    if (scrollTop > maxScrollTop) {
+      if (scrollRef.current) scrollRef.current.scrollTop = maxScrollTop;
+      setScrollTop(maxScrollTop);
+    }
+  }, [scrollTop, maxScrollTop]);
+
+  const startIdx = Math.max(0, Math.floor(clampedScrollTop / ROW_HEIGHT) - OVERSCAN);
+  const endIdx = Math.min(totalCount, Math.ceil((clampedScrollTop + viewportH) / ROW_HEIGHT) + OVERSCAN);
   const visibleRows = displayRows.slice(startIdx, endIdx);
   const topPad = startIdx * ROW_HEIGHT;
   const bottomPad = Math.max(0, (totalCount - endIdx) * ROW_HEIGHT);
@@ -291,12 +575,8 @@ export function FramesPanel({
   const resetAllFilters = () => {
     setSearchInput("");
     setMatchCursor(0);
-    onChangeFilters({ ...DEFAULT_FRAME_FILTERS });
-  };
-
-  const handleCopyRow = async (row: DecoderFrameRow) => {
-    const ok = await copyText(formatRowClipboard(row));
-    onNotify(ok ? `已复制第 #${row.frame} 帧信息` : "复制失败", ok ? "success" : "error", 2000);
+    setOpenColFilter(null);
+    onChangeFilters((prev) => createDefaultFrameFilters(prev.page_size));
   };
 
   if (status.total_rows === 0 && !status.decoding) {
@@ -310,11 +590,11 @@ export function FramesPanel({
   }
 
   return (
-    <Card className="p-4 space-y-3">
+    <Card className={cn("space-y-2.5", headerCollapsed ? "p-3" : "p-4")}>
       {/* 第 1 行：搜索定位/仅看匹配 + 方向分段 + 隐藏纯 MR/Paging */}
       <div className="flex items-center gap-2 flex-wrap">
         <div className="relative flex-1 min-w-[210px]">
-          <Search className="h-4 w-4 text-[#8B98A5] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="h-4 w-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchInput}
@@ -334,7 +614,7 @@ export function FramesPanel({
                 setMatchCursor(0);
                 onChangeFilters((prev) => ({ ...prev, q: "", only_matches: false }));
               }}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8B98A5] hover:text-[#0F1419] cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F1419] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -395,92 +675,47 @@ export function FramesPanel({
         />
       </div>
 
-      {/* 第 2 行：协议 / C-RNTI / IMSI 下拉 + 聚焦可关闭胶囊 */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <select
-          aria-label="按协议筛选"
-          value={filters.protocol}
-          onChange={(e) => onChangeFilters((prev) => ({ ...prev, protocol: e.target.value }))}
-          className="h-8 px-3 rounded-full border border-[#E6EBEE] bg-[#F7F9F9] text-[12.5px] font-medium text-[#0F1419] focus:bg-white focus:border-[#1D9BF0] focus:outline-none cursor-pointer"
-        >
-          <option value="ALL">全部协议</option>
-          {status.available_protocols.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="按 C-RNTI 筛选"
-          value={filters.crnti}
-          onChange={(e) => onChangeFilters((prev) => ({ ...prev, crnti: e.target.value }))}
-          className="h-8 px-3 rounded-full border border-[#E6EBEE] bg-[#F7F9F9] text-[12.5px] font-medium text-[#0F1419] tabular-nums focus:bg-white focus:border-[#1D9BF0] focus:outline-none cursor-pointer"
-        >
-          <option value="ALL">全部 C-RNTI ({status.available_crntis.length})</option>
-          {status.available_crntis.map((r) => (
-            <option key={r} value={r}>
-              C-RNTI {r}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="按 IMSI 筛选"
-          value={filters.imsi}
-          onChange={(e) => onChangeFilters((prev) => ({ ...prev, imsi: e.target.value }))}
-          className="h-8 px-3 rounded-full border border-[#E6EBEE] bg-[#F7F9F9] text-[12.5px] font-medium text-[#0F1419] tabular-nums focus:bg-white focus:border-[#1D9BF0] focus:outline-none cursor-pointer max-w-[210px]"
-        >
-          <option value="ALL">全部 IMSI ({status.available_imsis.length})</option>
-          {status.available_imsis.map((im) => (
-            <option key={im} value={im}>
-              IMSI {im}
-            </option>
-          ))}
-        </select>
-
+      {/* 第 2 行：已激活列筛选胶囊 + 清除全部筛选 + 计数提示 */}
+      <div className="flex items-center gap-1.5 flex-wrap min-h-[26px]">
         {filters.attempt_id && (
           <button
             type="button"
             onClick={() => onChangeFilters((prev) => ({ ...prev, attempt_id: "" }))}
-            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[rgba(29,155,240,0.12)] border border-[rgba(29,155,240,0.28)] text-[#1A8CD8] text-[12px] font-semibold cursor-pointer spring-press active:scale-95 tabular-nums"
+            className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-[rgba(29,155,240,0.12)] border border-[rgba(29,155,240,0.28)] text-[#1A8CD8] text-[12px] font-semibold cursor-pointer spring-press active:scale-95 tabular-nums"
           >
             仅看 Attempt {filters.attempt_id}
             <X className="h-3 w-3" />
           </button>
         )}
 
-        {filters.crnti !== "ALL" && (
-          <button
-            type="button"
-            onClick={() => onChangeFilters((prev) => ({ ...prev, crnti: "ALL" }))}
-            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[rgba(29,155,240,0.12)] border border-[rgba(29,155,240,0.28)] text-[#1A8CD8] text-[12px] font-semibold cursor-pointer spring-press active:scale-95 tabular-nums"
-          >
-            C-RNTI {filters.crnti}
-            <X className="h-3 w-3" />
-          </button>
-        )}
-
-        {filters.imsi !== "ALL" && (
-          <button
-            type="button"
-            onClick={() => onChangeFilters((prev) => ({ ...prev, imsi: "ALL" }))}
-            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[rgba(29,155,240,0.12)] border border-[rgba(29,155,240,0.28)] text-[#1A8CD8] text-[12px] font-semibold cursor-pointer spring-press active:scale-95 tabular-nums"
-          >
-            IMSI {filters.imsi}
-            <X className="h-3 w-3" />
-          </button>
-        )}
+        {COLUMN_FILTER_ORDER.map((col) => {
+          const vals = filters.columns[col];
+          if (vals.length === 0) return null;
+          const label = COLUMN_FILTER_LABELS[col];
+          const text = vals.length === 1 ? `${label}: ${vals[0]}` : `${label}: ${vals.length} 项`;
+          return (
+            <button
+              key={col}
+              type="button"
+              title={`${label}已选：${vals.join("、")}（点击清除本列）`}
+              onClick={() => setColumnValues(col, [])}
+              className="inline-flex items-center gap-1 h-6 max-w-[230px] px-2.5 rounded-full bg-[rgba(29,155,240,0.12)] border border-[rgba(29,155,240,0.28)] text-[#1A8CD8] text-[12px] font-semibold cursor-pointer spring-press active:scale-95 tabular-nums"
+            >
+              <span className="truncate">{text}</span>
+              <X className="h-3 w-3 shrink-0" />
+            </button>
+          );
+        })}
 
         {activeFilters && (
-          <Button size="xs" variant="ghost" onClick={resetAllFilters}>
+          <Button size="xs" variant="ghost" onClick={resetAllFilters} className="h-6 px-2.5 text-[12px]">
             <FilterX className="h-3.5 w-3.5" />
             清除全部筛选
           </Button>
         )}
 
-        <span className="ml-auto text-[12.5px] text-[#536471] tabular-nums whitespace-nowrap">
-          共 <strong className="text-[#0F1419]">{displayRows.length}</strong> / {status.total_rows} 帧 · 双击任意行查看 PDML 协议树
+        <span className="ml-auto text-[12px] text-[#536471] tabular-nums whitespace-nowrap">
+          共 <strong className="text-[#0F1419]">{displayRows.length}</strong> / {status.total_rows} 帧 · 表头漏斗可多选筛选 · 右键行操作 · 双击看 PDML
         </span>
       </div>
 
@@ -499,29 +734,101 @@ export function FramesPanel({
           </div>
         )}
         <div
-          ref={scrollRef}
+          ref={setScrollNode}
+          tabIndex={-1}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-          className="overflow-y-auto overflow-x-auto h-[calc(100vh-340px)] min-h-[420px] max-h-[680px]"
+          className={cn(
+            "overflow-y-auto overflow-x-auto focus:outline-none",
+            headerCollapsed ? "h-[calc(100vh-175px)] min-h-[420px]" : "h-[calc(100vh-310px)] min-h-[360px]",
+          )}
         >
           <table className="w-full border-collapse text-left text-[12.5px]">
             <thead className="sticky top-0 z-10 bg-[#F7F9F9] border-b border-[#E6EBEE] text-[#536471] font-semibold">
               <tr>
-                <th className="py-2 pl-3 pr-2 w-[66px] whitespace-nowrap">帧号</th>
-                <th className="py-2 px-2 w-[96px] whitespace-nowrap">时间</th>
-                <th className="py-2 px-2 w-[88px] whitespace-nowrap">协议</th>
-                <th className="py-2 px-2 min-w-[175px]">消息名</th>
-                <th className="py-2 px-2 w-[96px] whitespace-nowrap">方向</th>
-                <th className="py-2 px-2 min-w-[140px] hidden xl:table-cell">源 → 目的</th>
-                <th className="py-2 px-2 w-[78px] whitespace-nowrap">C-RNTI</th>
-                <th className="py-2 px-2 w-[124px] whitespace-nowrap hidden lg:table-cell">IMSI</th>
-                <th className="py-2 px-2 w-[112px] whitespace-nowrap">关联状态</th>
-                <th className="py-2 pl-2 pr-3 w-[104px] text-right whitespace-nowrap">操作</th>
+                <th className="py-2 pl-3 pr-1.5 w-[56px] whitespace-nowrap">帧号</th>
+                <th className="py-2 px-1.5 w-[96px] whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1">
+                    <span>时间</span>
+                    <ColumnFilterTrigger
+                      label="时间"
+                      selectedCount={filters.columns.time.length}
+                      open={openColFilter?.col === "time"}
+                      onToggle={(el) => toggleColumnPopover("time", el)}
+                    />
+                  </div>
+                </th>
+                <th className="py-2 px-1.5 w-[90px] whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1">
+                    <span>协议</span>
+                    <ColumnFilterTrigger
+                      label="协议"
+                      selectedCount={filters.columns.protocol.length}
+                      open={openColFilter?.col === "protocol"}
+                      onToggle={(el) => toggleColumnPopover("protocol", el)}
+                    />
+                  </div>
+                </th>
+                <th className="py-2 px-2 min-w-[175px]">
+                  <div className="inline-flex items-center gap-1">
+                    <span>消息名</span>
+                    <ColumnFilterTrigger
+                      label="消息名"
+                      selectedCount={filters.columns.message.length}
+                      open={openColFilter?.col === "message"}
+                      onToggle={(el) => toggleColumnPopover("message", el)}
+                    />
+                  </div>
+                </th>
+                <th className="py-2 px-1.5 w-[92px] whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1">
+                    <span>方向</span>
+                    <ColumnFilterTrigger
+                      label="方向"
+                      selectedCount={filters.columns.direction.length}
+                      open={openColFilter?.col === "direction"}
+                      onToggle={(el) => toggleColumnPopover("direction", el)}
+                    />
+                  </div>
+                </th>
+                <th className="py-2 px-2 min-w-[168px] hidden xl:table-cell whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1">
+                    <span>源 → 目的</span>
+                    <ColumnFilterTrigger
+                      label="源 → 目的"
+                      selectedCount={filters.columns.endpoint.length}
+                      open={openColFilter?.col === "endpoint"}
+                      onToggle={(el) => toggleColumnPopover("endpoint", el)}
+                    />
+                  </div>
+                </th>
+                <th className="py-2 px-1.5 w-[84px] whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1">
+                    <span>C-RNTI</span>
+                    <ColumnFilterTrigger
+                      label="C-RNTI"
+                      selectedCount={filters.columns.crnti.length}
+                      open={openColFilter?.col === "crnti"}
+                      onToggle={(el) => toggleColumnPopover("crnti", el)}
+                    />
+                  </div>
+                </th>
+                <th className="py-2 pl-1.5 pr-3 w-[138px] whitespace-nowrap hidden min-[900px]:table-cell">
+                  <div className="inline-flex items-center gap-1">
+                    <span>IMSI</span>
+                    <ColumnFilterTrigger
+                      label="IMSI"
+                      selectedCount={filters.columns.imsi.length}
+                      open={openColFilter?.col === "imsi"}
+                      onToggle={(el) => toggleColumnPopover("imsi", el)}
+                    />
+                  </div>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFF3F4] bg-white">
               {displayRows.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-[#536471]">
+                  <td colSpan={8} className="py-12 text-center text-[#536471]">
                     {loading ? "正在加载全部信令帧…" : "当前筛选条件下暂无匹配的信令帧"}
                   </td>
                 </tr>
@@ -529,7 +836,7 @@ export function FramesPanel({
                 <>
                   {topPad > 0 && (
                     <tr aria-hidden="true">
-                      <td colSpan={10} style={{ height: topPad, padding: 0, border: 0 }} />
+                      <td colSpan={8} style={{ height: topPad, padding: 0, border: 0 }} />
                     </tr>
                   )}
                   {visibleRows.map((row, offset) => {
@@ -539,16 +846,19 @@ export function FramesPanel({
                     const isActiveMatch = kw !== "" && dispIdx === activeMatchRowIdx;
                     const isMatch = kw !== "" && matchRowIndexSet.has(dispIdx);
                     const dirStyle = directionTone(row.direction);
-                    const firstRnti = row.c_rnti.split(",")[0]?.trim();
-                    const firstImsi = row.imsi.split(",")[0]?.trim();
+                    const statusLabel = row.attempt_id
+                      ? `${row.attempt_id}${row.analysis_text ? `·${row.analysis_text}` : ""}`
+                      : row.analysis_text;
+                    const endpointText = `${row.src} → ${row.dst}`;
                     return (
                       <tr
                         key={`${row.row_index}-${row.frame}`}
                         onClick={() => selectRowAt(dispIdx, false)}
                         onDoubleClick={() => {
                           selectRowAt(dispIdx, false);
-                          onOpenDetail(fnum);
+                          onOpenDetail(fnum, row);
                         }}
+                        onContextMenu={(e) => handleRowContextMenu(e, row, dispIdx)}
                         style={{ height: ROW_HEIGHT }}
                         className={cn(
                           "cursor-pointer group transition-colors",
@@ -561,92 +871,69 @@ export function FramesPanel({
                                 : "hover:bg-[#F7F9F9]",
                         )}
                       >
-                        <td className="py-1 pl-3 pr-2 font-mono-code font-semibold text-[#0F1419] tabular-nums whitespace-nowrap">
+                        <td
+                          data-cell-value={`#${row.frame}`}
+                          className="py-1 pl-3 pr-1.5 font-mono-code font-semibold text-[#0F1419] tabular-nums whitespace-nowrap"
+                        >
                           #{row.frame}
                         </td>
-                        <td className="py-1 px-2 font-mono-code text-[#536471] tabular-nums whitespace-nowrap" title={row.time}>
+                        <td
+                          data-cell-value={row.time}
+                          className="py-1 px-1.5 font-mono-code text-[#536471] tabular-nums whitespace-nowrap"
+                          title={row.time}
+                        >
                           {compactTime(row.time)}
                         </td>
-                        <td className="py-1 px-2 whitespace-nowrap">
+                        <td data-cell-value={row.protocol} className="py-1 px-1.5 whitespace-nowrap">
                           <Badge tone={protocolBadgeTone(row.protocol)} className="px-2 py-0 text-[11px] leading-[18px]">
                             {row.protocol || "—"}
                           </Badge>
                         </td>
-                        <td className="py-1 px-2 text-[#0F1419] font-medium max-w-[260px] truncate" title={`${row.message} — ${row.info}`}>
-                          {row.message || row.info || "—"}
+                        <td
+                          data-cell-value={row.message || row.info || ""}
+                          className="py-1 px-2 text-[#0F1419] font-medium max-w-[340px]"
+                          title={`${row.message} — ${row.info}`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{row.message || row.info || "—"}</span>
+                            {statusLabel && (
+                              <Badge tone={markerBadgeTone(row.analysis_marker)} className="px-1.5 py-0 text-[10.5px] leading-[17px] tabular-nums shrink-0">
+                                {statusLabel}
+                              </Badge>
+                            )}
+                          </div>
                         </td>
-                        <td className="py-1 px-2 whitespace-nowrap">
-                          <span className={cn("inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold", dirStyle.bg, dirStyle.text)}>
+                        <td data-cell-value={row.direction} className="py-1 px-1.5 whitespace-nowrap">
+                          <span className={cn("inline-flex px-1.5 py-0.5 rounded-full text-[11px] font-semibold", dirStyle.bg, dirStyle.text)}>
                             {row.direction || "—"}
                           </span>
                         </td>
-                        <td className="py-1 px-2 font-mono-code text-[11.5px] text-[#536471] truncate max-w-[180px] hidden xl:table-cell" title={`${row.src} → ${row.dst}`}>
-                          {row.src} → {row.dst}
+                        <td
+                          data-cell-value={endpointText}
+                          className="py-1 px-2 font-mono-code text-[11.5px] text-[#536471] truncate max-w-[220px] hidden xl:table-cell"
+                          title={endpointText}
+                        >
+                          {endpointText}
                         </td>
-                        <td className="py-1 px-2 font-mono-code text-[#0F1419] tabular-nums whitespace-nowrap">
+                        <td
+                          data-cell-value={row.c_rnti}
+                          className="py-1 px-1.5 font-mono-code text-[#0F1419] tabular-nums whitespace-nowrap"
+                        >
                           {row.c_rnti || <span className="text-[#B8C4CC]">—</span>}
                         </td>
-                        <td className="py-1 px-2 font-mono-code text-[#536471] tabular-nums whitespace-nowrap truncate max-w-[132px] hidden lg:table-cell" title={row.imsi}>
+                        <td
+                          data-cell-value={row.imsi}
+                          className="py-1 pl-1.5 pr-3 font-mono-code text-[#536471] tabular-nums whitespace-nowrap truncate max-w-[144px] hidden min-[900px]:table-cell"
+                          title={row.imsi}
+                        >
                           {row.imsi || <span className="text-[#B8C4CC]">—</span>}
-                        </td>
-                        <td className="py-1 px-2 whitespace-nowrap">
-                          {row.analysis_text || row.attempt_id ? (
-                            <Badge tone={markerBadgeTone(row.analysis_marker)} className="px-2 py-0 text-[11px] leading-[18px] tabular-nums">
-                              {row.attempt_id ? `${row.attempt_id}${row.analysis_text ? ` · ${row.analysis_text}` : ""}` : row.analysis_text}
-                            </Badge>
-                          ) : (
-                            <span className="text-[#B8C4CC]">—</span>
-                          )}
-                        </td>
-                        <td className="py-1 pl-1 pr-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                          <div className="inline-flex items-center gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                selectRowAt(dispIdx, false);
-                                onOpenDetail(fnum);
-                              }}
-                              title="查看 PDML 协议树详情"
-                              className="p-1 rounded-full text-[#536471] hover:text-[#1D9BF0] hover:bg-[rgba(29,155,240,0.10)] cursor-pointer"
-                            >
-                              <FileSearch className="h-3.5 w-3.5" />
-                            </button>
-                            {firstRnti && (
-                              <button
-                                type="button"
-                                onClick={() => onChangeFilters((prev) => ({ ...prev, crnti: firstRnti }))}
-                                title={`只看 C-RNTI ${firstRnti}`}
-                                className="p-1 rounded-full text-[#536471] hover:text-[#00754F] hover:bg-[rgba(0,186,124,0.12)] cursor-pointer"
-                              >
-                                <UserCheck className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                            {firstImsi && (
-                              <button
-                                type="button"
-                                onClick={() => onChangeFilters((prev) => ({ ...prev, imsi: firstImsi }))}
-                                title={`只看 IMSI ${firstImsi}`}
-                                className="px-1.5 py-0.5 rounded-full text-[10.5px] font-semibold text-[#536471] hover:text-[#3D2F7A] hover:bg-[rgba(120,86,255,0.10)] cursor-pointer"
-                              >
-                                IMSI
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyRow(row)}
-                              title="复制当前行"
-                              className="p-1 rounded-full text-[#536471] hover:text-[#0F1419] hover:bg-[#F0F3F4] cursor-pointer"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
                         </td>
                       </tr>
                     );
                   })}
                   {bottomPad > 0 && (
                     <tr aria-hidden="true">
-                      <td colSpan={10} style={{ height: bottomPad, padding: 0, border: 0 }} />
+                      <td colSpan={8} style={{ height: bottomPad, padding: 0, border: 0 }} />
                     </tr>
                   )}
                 </>
@@ -656,13 +943,26 @@ export function FramesPanel({
         </div>
       </div>
 
+      <ColumnFilterPopover
+        open={openColFilter !== null}
+        title={openColFilter ? COLUMN_FILTER_LABELS[openColFilter.col] : ""}
+        placeholder={openColFilter?.col === "message" ? "搜索消息名或 MSG3 / MSG4 / MSG5…" : undefined}
+        anchorEl={openColFilter?.anchor ?? null}
+        options={activeColOptions}
+        selected={openColFilter ? filters.columns[openColFilter.col] : []}
+        onChange={(vals) => openColFilter && setColumnValues(openColFilter.col, vals)}
+        onClose={() => setOpenColFilter(null)}
+      />
+
+      <ContextMenu menu={rowMenu} onClose={() => setRowMenu(null)} />
+
       <FrameMatchListModal
         open={matchModalOpen}
         query={filters.q}
         matches={matchedRows}
         onClose={() => setMatchModalOpen(false)}
         onJumpFrame={jumpToFrameNum}
-        onOpenDetail={onOpenDetail}
+        onOpenDetail={(fn) => onOpenDetail(fn, matchedRows.find((r) => Number(r.frame) === fn))}
         onNotify={onNotify}
       />
     </Card>

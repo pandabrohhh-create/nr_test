@@ -1,5 +1,5 @@
 import re
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv6Address
 
 from core.schemas import EvidencePack
 
@@ -17,9 +17,16 @@ root_cause_domain 必须只填以下一个值：Normal/Expected、RF/PHY、MAC/D
 4. 明确 Reject（5GMM/5GSM Cause）且空口正常 → 5GC/NAS。忽略并发失真的帧级失败数。
 5. CU PDCP/SHM/NGP 丢包溢出或 CU 异常 ERR → CU/RRC。
 6. 空口及信令正常且 Ping 高丢包或 P95 突刺 → Transport/UPF。
+7. 上下行因果与反馈语义：区分上行（CRC错/对/DTX、UL HARQ终败）与下行（NACK/ACK/DTX、DL HARQ终败），dl new/rex fail 属调度失败不计入空口误码；若呈现下行持续 NACK → 同 RB 上行功率突降/CRC 错 → 下行大量 DTX 等空口恶化链，定界为 MAC/DU 或 RF/PHY，并在结论中简述该因果顺序。
+8. PUSCH 功率须按同 RB 数量对比：4 RB 切大 RB（如 265 RB）引起的功率下降属带宽摊薄正常现象，不可单凭跨 RB 功率下降判异常。
 根因不明选 Insufficient_Evidence。confidence 为 0 至 1。仅输出以下结构的严格 JSON，勿加解释或代码块。
 {"overall_verdict":"","root_cause_domain":"","confidence":0,"findings":[{"title":"","detail":"","cited_ids":["E编号"]}],"next_actions":[""]}"""
+_HEX_HEXTET_RE = re.compile(r"^[0-9A-Fa-f]{1,4}$")
 IP = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)")
+IPV6 = re.compile(
+    r"\[([0-9A-Fa-f:]{2,45}(?:%[A-Za-z0-9_.-]+)?)\]"
+    r"|(?<![0-9A-Za-z_:])([A-Za-z_][0-9A-Za-z_]*:)?((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%[A-Za-z0-9_.-]+)?)(?![0-9A-Za-z_:])"
+)
 
 
 def _mask(match):
@@ -33,8 +40,37 @@ def _mask(match):
     return f"{addr.packed[0]}.x.x.{addr.packed[3]}"
 
 
+def _mask_v6(match):
+    bracketed = match.group(1)
+    if bracketed is not None:
+        emit_prefix, raw = "", bracketed
+    else:
+        prefix, rest = match.group(2) or "", match.group(3)
+        if prefix and _HEX_HEXTET_RE.fullmatch(prefix[:-1]):
+            emit_prefix, raw = "", prefix + rest
+        else:
+            emit_prefix, raw = prefix, rest
+    base = raw.split("%", 1)[0]
+    try:
+        addr = IPv6Address(base)
+    except ValueError:
+        return match[0]
+    if addr.is_loopback or addr.is_unspecified:
+        return match[0]
+    head = addr.exploded.split(":", 1)[0].lstrip("0") or "0"
+    masked = f"{head}::xxxx"
+    return f"[{masked}]" if bracketed is not None else f"{emit_prefix}{masked}"
+
+
+def mask_ip_text(text: str, mask_ip: bool = True) -> str:
+    """统一脱敏文本中的 IPv4 与 IPv6 地址（保留 127.0.0.1 / 0.0.0.0 / ::1 / ::）。"""
+    if not mask_ip or not text:
+        return text
+    return IP.sub(_mask, IPV6.sub(_mask_v6, text))
+
+
 def build_messages(pack: EvidencePack, mask_ip: bool = False) -> list[dict]:
-    digest = IP.sub(_mask, pack.prompt_digest) if mask_ip else pack.prompt_digest
+    digest = mask_ip_text(pack.prompt_digest, mask_ip=mask_ip)
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": digest}]
 
 
